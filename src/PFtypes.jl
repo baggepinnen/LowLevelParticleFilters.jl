@@ -234,8 +234,8 @@ The `measurement_likelihood` function is used to evaluate the likelihood of a me
 """
 function AdvancedParticleFilter(N::Integer, dynamics::Function, measurement::Function, measurement_likelihood, dynamics_density, initial_density; kwargs...)
     rn = get(() -> Xoshiro(), kwargs, :rng)
-    r1 = rand(rn, initial_density)
-    xprev = Vector{SVector{length(initial_density),eltype(r1)}}([rand(rn, initial_density) for n=1:N])
+    x0 = [rand(rn, initial_density) for n=1:N]
+    xprev = Vector{SVector{length(initial_density),eltype(first(x0))}}(x0)
     x  = deepcopy(xprev)
     w  = fill(log(1/N), N)
     we = fill(1/N, N)

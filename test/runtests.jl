@@ -4,6 +4,8 @@ import LowLevelParticleFilters.resample
 using Test, Random, LinearAlgebra, Statistics, StaticArrays, Distributions, Plots
 using MonteCarloMeasurements
 const LLPF = LowLevelParticleFilters
+struct ResampleFirst <: LLPF.ResamplingStrategy end
+LLPF.resample(::Type{ResampleFirst}, we, j, bins, M = length(we)) = (j[1:M] .= 1; j)
 gr(show=false)
 Random.seed!(0)
 
@@ -129,6 +131,12 @@ out = zeros(2, 10000)
             w = rand(Xoshiro(0), 10); w ./= sum(w)
             @test resample(Xoshiro(3), S, w) == resample(Xoshiro(3), S, w)
         end
+
+        # A custom strategy that implements only the method without an rng argument
+        pfc = ParticleFilter(10, f, g, d, d, d; resampling_strategy = ResampleFirst, resample_threshold = 1.0)
+        correct!(pfc, [0.0], [0.5])
+        predict!(pfc, [0.0])
+        @test all(==(1), state(pfc).j)
     end
 
     @testset "resample systematic" begin

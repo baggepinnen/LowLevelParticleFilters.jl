@@ -191,7 +191,7 @@ function ffbsi(pf, transition_logpdf::F, xf, wf, wef, M, u, p) where F
     N = num_particles(pf)
     @assert M <= N "Must extend cache size of bins and j to allow this"
     xb = Array{particletype(pf)}(undef,M,T)
-    j = resample(rng(pf), pf.resampling_strategy, wef[:,T], M)
+    j = resample(rng(pf), resampling_strategy(pf), wef[:,T], M)
     for i = 1:M
         xb[i,T] = xf[j[i], T]
     end

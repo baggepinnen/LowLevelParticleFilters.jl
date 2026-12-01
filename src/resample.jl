@@ -21,7 +21,11 @@ resample(T::Type{<:ResamplingStrategy}, s::PFstate, M::Int=num_particles(s)) = r
 resample(rng::AbstractRNG, T::Type{<:ResamplingStrategy}, s::PFstate, M::Int=num_particles(s)) = resample(rng, T, s.we, s.j, s.bins, M)
 resample(T::Type{<:ResamplingStrategy}, we::AbstractVector, M::Int=length(we)) = resample(Random.default_rng(), T, we, M)
 resample(rng::AbstractRNG, T::Type{<:ResamplingStrategy}, we::AbstractVector, M::Int=length(we)) = resample(rng, T, we, zeros(Int,M), zeros(length(we)), M)
-resample(T::Type{<:ResamplingStrategy}, we, j, bins, M = length(we)) = resample(Random.default_rng(), T, we, j, bins, M)
+for S in (ResampleSystematic, ResampleStratified, ResampleResidual)
+    @eval resample(T::Type{$S}, we, j, bins, M = length(we)) = resample(Random.default_rng(), T, we, j, bins, M)
+end
+# Strategies that implement only resample(::Type{S}, we, j, bins, M) draw from their own source of randomness
+resample(::AbstractRNG, T::Type{<:ResamplingStrategy}, we, j, bins, M = length(we)) = resample(T, we, j, bins, M)
 resample(we::AbstractArray) = resample(ResampleSystematic,we)
 resample(rng::AbstractRNG, we::AbstractArray) = resample(rng, ResampleSystematic, we)
 
