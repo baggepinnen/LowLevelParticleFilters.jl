@@ -84,7 +84,8 @@ See the docs for more information: https://baggepinnen.github.io/LowLevelParticl
 - `initial_density`: Distribution of the initial state.
 """
 function ParticleFilter(N::Integer, dynamics, measurement::Function, dynamics_density, measurement_density, initial_density; kwargs...)
-    xprev = Vector{SVector{length(initial_density),eltype(initial_density)}}([rand(initial_density) for n=1:N])
+    rn = get(() -> Xoshiro(), kwargs, :rng)
+    xprev = Vector{SVector{length(initial_density),eltype(initial_density)}}([rand(rn, initial_density) for n=1:N])
     x = deepcopy(xprev)
     w = fill(log(1/N), N)
     we = fill(1/N, N)
@@ -92,7 +93,7 @@ function ParticleFilter(N::Integer, dynamics, measurement::Function, dynamics_de
 
     ParticleFilter(; state = s, dynamics, measurement,
     dynamics_density, measurement_density,
-    initial_density, kwargs...)
+    initial_density, kwargs..., rng = rn)
 end
 
 function ParticleFilter(s::PFstate, dynamics, measurement::Function, dynamics_density, measurement_density, initial_density; kwargs...)
@@ -232,15 +233,16 @@ See the docs for more information: https://baggepinnen.github.io/LowLevelParticl
 The `measurement_likelihood` function is used to evaluate the likelihood of a measurement. If you have multiple sensors and want to perform individual `correct!` steps for each, call `correct!(..., g = custom_likelihood_function)`.
 """
 function AdvancedParticleFilter(N::Integer, dynamics::Function, measurement::Function, measurement_likelihood, dynamics_density, initial_density; kwargs...)
-    r1 = rand(initial_density)
-    xprev = Vector{SVector{length(initial_density),eltype(r1)}}([rand(initial_density) for n=1:N])
+    rn = get(() -> Xoshiro(), kwargs, :rng)
+    r1 = rand(rn, initial_density)
+    xprev = Vector{SVector{length(initial_density),eltype(r1)}}([rand(rn, initial_density) for n=1:N])
     x  = deepcopy(xprev)
     w  = fill(log(1/N), N)
     we = fill(1/N, N)
     s = PFstate(x,xprev,w,we,Ref(0.), collect(1:N), zeros(N),Ref(0))
 
     AdvancedParticleFilter(; state = s, dynamics, measurement, measurement_likelihood, dynamics_density,
-    initial_density, kwargs...)
+    initial_density, kwargs..., rng = rn)
 end
 
 

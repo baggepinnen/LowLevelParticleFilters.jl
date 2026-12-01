@@ -85,6 +85,52 @@ out = zeros(2, 10000)
         @test result ≈ x[1]
     end
 
+    @testset "rng independence from the global RNG" begin
+        using Random
+        f(x, u, p, t) = 0.9 .* x
+        g(x, u, p, t) = x
+        d = MvNormal(zeros(1), I(1))
+        new_pf() = ParticleFilter(100, f, g, d, d, d; rng = Xoshiro(1), resample_threshold = 1.0)
+        function new_apf()
+            gl(x, u, y, p, t) = logpdf(d, y - x)
+            AdvancedParticleFilter(100, (x,u,p,t,noise)->0.9x + noise, g, gl, d, d; rng = Xoshiro(1), resample_threshold = 1.0)
+        end
+
+        function filtered_particles(global_seed)
+            pf = new_pf()
+            Random.seed!(global_seed)
+            for y in ([0.5], [0.1], [-0.3])
+                correct!(pf, [0.0], y)
+                predict!(pf, [0.0])
+            end
+            particles(pf)
+        end
+        @test filtered_particles(1) == filtered_particles(2)
+
+        initial_particles(global_seed, ctor) = (Random.seed!(global_seed); particles(ctor()))
+        @test initial_particles(1, new_pf) == initial_particles(2, new_pf)
+        @test initial_particles(1, new_apf) == initial_particles(2, new_apf)
+
+        # A deepcopy evolves independently of the original
+        pf = new_pf()
+        pf2 = deepcopy(pf)
+        for y in ([0.5], [0.1])
+            correct!(pf, [0.0], y); predict!(pf, [0.0])
+        end
+        for y in ([0.5], [0.1])
+            correct!(pf2, [0.0], y); predict!(pf2, [0.0])
+        end
+        @test particles(pf) == particles(pf2)
+
+        # Explicit rng argument
+        we = fill(0.1, 10)
+        @test resample(Xoshiro(2), LowLevelParticleFilters.ResampleSystematic, we) == resample(Xoshiro(2), LowLevelParticleFilters.ResampleSystematic, we)
+        for S in (LowLevelParticleFilters.ResampleSystematic, LowLevelParticleFilters.ResampleStratified, LowLevelParticleFilters.ResampleResidual)
+            w = rand(Xoshiro(0), 10); w ./= sum(w)
+            @test resample(Xoshiro(3), S, w) == resample(Xoshiro(3), S, w)
+        end
+    end
+
     @testset "resample systematic" begin
         @info "testing resample systematic"
         s = PFstate(10)

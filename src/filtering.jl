@@ -268,7 +268,7 @@ function _predict!(pf::AuxiliaryParticleFilter, u, y1, p, t, xref)
     end
     s.w .+= λ
     l1 = logsumexp!(s.w, s.we)                    # log Σ wλ; s.we holds the normalized first-stage weights
-    j = xref === nothing ? resample(pf.resampling_strategy, s.we, s.j, s.bins) : conditional_resample!(s.we, s.j, s.bins, rng(pf))
+    j = xref === nothing ? resample(rng(pf), pf.resampling_strategy, s.we, s.j, s.bins) : conditional_resample!(s.we, s.j, s.bins, rng(pf))
     aux_propagate!(pf.pf, u, j, p, t)             # from the ancestors jᵢ with noise
     xref === nothing || (s.x[end] = xref)
     lN = log(num_particles(pf))

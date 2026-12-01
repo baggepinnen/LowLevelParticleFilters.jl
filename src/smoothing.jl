@@ -191,7 +191,7 @@ function ffbsi(pf, transition_logpdf::F, xf, wf, wef, M, u, p) where F
     N = num_particles(pf)
     @assert M <= N "Must extend cache size of bins and j to allow this"
     xb = Array{particletype(pf)}(undef,M,T)
-    j = resample(pf.resampling_strategy, wef[:,T], M)
+    j = resample(rng(pf), pf.resampling_strategy, wef[:,T], M)
     for i = 1:M
         xb[i,T] = xf[j[i], T]
     end
@@ -227,7 +227,7 @@ function genealogy_paths(pf, x, a, we, M, lag)
     T = size(x, 2)
     xb = similar(x, M, T)
     if lag === nothing
-        k = resample(resampling_strategy(pf), we[:,T], M)
+        k = resample(rng(pf), resampling_strategy(pf), we[:,T], M)
         for m = 1:M
             trace_ancestors!(xb, m, x, a, k[m], T, 1)
         end
@@ -235,7 +235,7 @@ function genealogy_paths(pf, x, a, we, M, lag)
         lag >= 0 || throw(ArgumentError("The lag must be non-negative, got lag = $lag"))
         for t = 1:T
             s = min(t + lag, T)
-            k = resample(resampling_strategy(pf), we[:,s], M)
+            k = resample(rng(pf), resampling_strategy(pf), we[:,s], M)
             @inbounds for m = 1:M
                 km = k[m]
                 for τ = s:-1:t+1
