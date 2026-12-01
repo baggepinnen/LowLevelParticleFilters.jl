@@ -16,11 +16,12 @@ end
 Draw `M` ancestor indices according to the weights `we`. The random numbers are drawn from `rng`, which defaults to `rng(pf)` when a filter is provided, and to `Random.default_rng()` otherwise.
 """
 resample(pf::AbstractParticleFilter, M::Int=num_particles(pf)) = resample(rng(pf), pf, M)
-resample(rng::AbstractRNG, pf::AbstractParticleFilter, M::Int=num_particles(pf)) = resample(rng, resampling_strategy(pf), expweights(pf), state(pf).j, state(pf).bins, M)
+# The resampling strategy is stored as a DataType and is dispatched on at run time, the type assertions keep the result inferable
+resample(rng::AbstractRNG, pf::AbstractParticleFilter, M::Int=num_particles(pf)) = resample(rng, resampling_strategy(pf), expweights(pf), state(pf).j, state(pf).bins, M)::typeof(state(pf).j)
 resample(T::Type{<:ResamplingStrategy}, s::PFstate, M::Int=num_particles(s)) = resample(Random.default_rng(), T, s, M)
-resample(rng::AbstractRNG, T::Type{<:ResamplingStrategy}, s::PFstate, M::Int=num_particles(s)) = resample(rng, T, s.we, s.j, s.bins, M)
+resample(rng::AbstractRNG, T::Type{<:ResamplingStrategy}, s::PFstate, M::Int=num_particles(s)) = resample(rng, T, s.we, s.j, s.bins, M)::typeof(s.j)
 resample(T::Type{<:ResamplingStrategy}, we::AbstractVector, M::Int=length(we)) = resample(Random.default_rng(), T, we, M)
-resample(rng::AbstractRNG, T::Type{<:ResamplingStrategy}, we::AbstractVector, M::Int=length(we)) = resample(rng, T, we, zeros(Int,M), zeros(length(we)), M)
+resample(rng::AbstractRNG, T::Type{<:ResamplingStrategy}, we::AbstractVector, M::Int=length(we)) = resample(rng, T, we, zeros(Int,M), zeros(length(we)), M)::Vector{Int}
 for S in (ResampleSystematic, ResampleStratified, ResampleResidual)
     @eval resample(T::Type{$S}, we, j, bins, M = length(we)) = resample(Random.default_rng(), T, we, j, bins, M)
 end

@@ -27,7 +27,7 @@ PFstate(N::Integer) = PFstate([zeros(N)],[zeros(N)],fill(-log(N), N),fill(1/N, N
     initial_density::IDT
     resample_threshold::Float64 = 0.1
     resampling_strategy::RST = ResampleSystematic
-    rng::RNGT = Xoshiro()
+    rng::RNGT = Xoshiro(rand(UInt64))
     p::P = NullParameters()
     threads::Bool = false
     Ts::Float64 = 1.0
@@ -70,7 +70,7 @@ AuxiliaryParticleFilter(args...; first_stage = nothing, kwargs...) = AuxiliaryPa
 AuxiliaryParticleFilter(pf::AbstractParticleFilter; first_stage = nothing) = AuxiliaryParticleFilter(pf, zeros(num_particles(pf)), first_stage)
 
 """
-    ParticleFilter(N::Integer, dynamics, measurement, dynamics_density, measurement_density, initial_density; threads = false, p = NullParameters(), kwargs...)
+    ParticleFilter(N::Integer, dynamics, measurement, dynamics_density, measurement_density, initial_density; threads = false, p = NullParameters(), rng, kwargs...)
 
 
 See the docs for more information: https://baggepinnen.github.io/LowLevelParticleFilters.jl/stable/#Particle-filter-1
@@ -82,10 +82,10 @@ See the docs for more information: https://baggepinnen.github.io/LowLevelParticl
 - `dynamics_density`: A probability-density function for additive noise in the dynamics. Use [`AdvancedParticleFilter`](@ref) for non-additive noise.
 - `measurement_density`: A probability-density function for additive measurement noise. Use [`AdvancedParticleFilter`](@ref) for non-additive noise.
 - `initial_density`: Distribution of the initial state.
+- `rng`: The random number generator used for the initial particles, the propagation noise and the resampling. The default is a `Xoshiro` generator seeded from the global random number generator, so `Random.seed!` makes the filter reproducible, while a copy of the filter draws from its own copy of the generator.
 """
-function ParticleFilter(N::Integer, dynamics, measurement::Function, dynamics_density, measurement_density, initial_density; kwargs...)
-    rn = get(() -> Xoshiro(), kwargs, :rng)
-    xprev = Vector{SVector{length(initial_density),eltype(initial_density)}}([rand(rn, initial_density) for n=1:N])
+function ParticleFilter(N::Integer, dynamics, measurement::Function, dynamics_density, measurement_density, initial_density; rng = Xoshiro(rand(UInt64)), kwargs...)
+    xprev = Vector{SVector{length(initial_density),eltype(initial_density)}}([rand(rng, initial_density) for n=1:N])
     x = deepcopy(xprev)
     w = fill(log(1/N), N)
     we = fill(1/N, N)
@@ -93,7 +93,7 @@ function ParticleFilter(N::Integer, dynamics, measurement::Function, dynamics_de
 
     ParticleFilter(; state = s, dynamics, measurement,
     dynamics_density, measurement_density,
-    initial_density, kwargs..., rng = rn)
+    initial_density, rng, kwargs...)
 end
 
 function ParticleFilter(s::PFstate, dynamics, measurement::Function, dynamics_density, measurement_density, initial_density; kwargs...)
@@ -203,7 +203,7 @@ end
     initial_density::IDT
     resample_threshold::Float64 = 0.5
     resampling_strategy::RST = ResampleSystematic
-    rng::RNGT = Xoshiro()
+    rng::RNGT = Xoshiro(rand(UInt64))
     p::P = NullParameters()
     threads::Bool = false
     Ts::Float64 = 1.0
@@ -213,7 +213,7 @@ end
 
 
 """
-    AdvancedParticleFilter(N::Integer, dynamics::Function, measurement::Function, measurement_likelihood, dynamics_density, initial_density; p = NullParameters(), threads = false, kwargs...)
+    AdvancedParticleFilter(N::Integer, dynamics::Function, measurement::Function, measurement_likelihood, dynamics_density, initial_density; p = NullParameters(), threads = false, rng, kwargs...)
 
 This type represents a standard particle filter but affords extra flexibility compared to the [`ParticleFilter`](@ref) type, e.g., non-additive noise in the dynamics and measurement functions.
 
@@ -227,14 +227,14 @@ See the docs for more information: https://baggepinnen.github.io/LowLevelParticl
 - `dynamics_density`: This field is not used by the filter and can be set to `nothing`. It is used only by the particle smoother [`FFBSi`](@ref), which assumes that the noise is additive with this density. For non-additive noise, see [`smooth`](@ref) for smoothing methods that do not require the transition density.
 - `initial_density`: The distribution of the initial state.
 - `threads`: use threads to propagate particles in parallel. Only activate this if your dynamics is thread-safe. `SeeToDee.SimpleColloc` is not thread-safe by default due to the use of internal caches, but `SeeToDee.Rk4` is.
+- `rng`: The random number generator used for the initial particles, the propagation noise and the resampling. The default is a `Xoshiro` generator seeded from the global random number generator, so `Random.seed!` makes the filter reproducible, while a copy of the filter draws from its own copy of the generator.
 
 # Extended help
 ## Multiple measurement models
 The `measurement_likelihood` function is used to evaluate the likelihood of a measurement. If you have multiple sensors and want to perform individual `correct!` steps for each, call `correct!(..., g = custom_likelihood_function)`.
 """
-function AdvancedParticleFilter(N::Integer, dynamics::Function, measurement::Function, measurement_likelihood, dynamics_density, initial_density; kwargs...)
-    rn = get(() -> Xoshiro(), kwargs, :rng)
-    x0 = [rand(rn, initial_density) for n=1:N]
+function AdvancedParticleFilter(N::Integer, dynamics::Function, measurement::Function, measurement_likelihood, dynamics_density, initial_density; rng = Xoshiro(rand(UInt64)), kwargs...)
+    x0 = [rand(rng, initial_density) for n=1:N]
     xprev = Vector{SVector{length(initial_density),eltype(first(x0))}}(x0)
     x  = deepcopy(xprev)
     w  = fill(log(1/N), N)
@@ -242,7 +242,7 @@ function AdvancedParticleFilter(N::Integer, dynamics::Function, measurement::Fun
     s = PFstate(x,xprev,w,we,Ref(0.), collect(1:N), zeros(N),Ref(0))
 
     AdvancedParticleFilter(; state = s, dynamics, measurement, measurement_likelihood, dynamics_density,
-    initial_density, kwargs..., rng = rn)
+    initial_density, rng, kwargs...)
 end
 
 

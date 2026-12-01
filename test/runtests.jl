@@ -137,6 +137,21 @@ out = zeros(2, 10000)
         correct!(pfc, [0.0], [0.5])
         predict!(pfc, [0.0])
         @test all(==(1), state(pfc).j)
+        @test @inferred(resample(pfc)) == state(pfc).j
+        @test @inferred(resample(new_pf())) isa Vector{Int}
+
+        # The default generator is seeded from the global RNG
+        function default_filtered_particles(global_seed)
+            Random.seed!(global_seed)
+            pf = ParticleFilter(100, f, g, d, d, d; resample_threshold = 1.0)
+            for y in ([0.5], [0.1], [-0.3])
+                correct!(pf, [0.0], y)
+                predict!(pf, [0.0])
+            end
+            particles(pf)
+        end
+        @test default_filtered_particles(1) == default_filtered_particles(1)
+        @test default_filtered_particles(1) != default_filtered_particles(2)
     end
 
     @testset "resample systematic" begin
