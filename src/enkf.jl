@@ -34,7 +34,7 @@ where `w ~ N(0, R1)` and `e ~ N(0, R2)`. The former (default) assumes that the n
 - `Ts = 1.0`: Sample time
 - `inflation = 1.0`: Covariance inflation factor (≥1.0). Values > 1.0 inflate the ensemble
   spread after each prediction step to prevent filter divergence.
-- `rng = Random.Xoshiro()`: Random number generator
+- `rng = Random.Xoshiro(rand(UInt64))`: Random number generator. The default is seeded from the global random number generator.
 - `threads = false`: Use threads to propagate ensemble members in parallel. Only activate this
   if your dynamics and measurement functions are thread-safe.
 - `names = default_names(...)`: Signal names for plotting
@@ -150,7 +150,7 @@ function EnsembleKalmanFilter{AUGD,AUGM}(
     p = NullParameters(),
     Ts = 1.0,
     inflation = 1.0,
-    rng = Random.Xoshiro(),
+    rng = Random.Xoshiro(rand(UInt64)),
     threads = false,
     names = default_names(length(d0), nu, ny, "EnKF")
 ) where {AUGD,AUGM}

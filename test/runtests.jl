@@ -4,6 +4,8 @@ import LowLevelParticleFilters.resample
 using Test, Random, LinearAlgebra, Statistics, StaticArrays, Distributions, Plots
 using MonteCarloMeasurements
 const LLPF = LowLevelParticleFilters
+struct ResampleFirst <: LLPF.ResamplingStrategy end
+LLPF.resample(::Type{ResampleFirst}, we, j, bins, M = length(we)) = (j[1:M] .= 1; j)
 gr(show=false)
 Random.seed!(0)
 
@@ -83,6 +85,73 @@ out = zeros(2, 10000)
         expected = [quantile(getindex.(x, i), LLPF.ProbabilityWeights(we), q) for i = 1:length(x[1])]
         @test result ≈ expected
         @test result ≈ x[1]
+    end
+
+    @testset "rng independence from the global RNG" begin
+        using Random
+        f(x, u, p, t) = 0.9 .* x
+        g(x, u, p, t) = x
+        d = MvNormal(zeros(1), I(1))
+        new_pf() = ParticleFilter(100, f, g, d, d, d; rng = Xoshiro(1), resample_threshold = 1.0)
+        function new_apf()
+            gl(x, u, y, p, t) = logpdf(d, y - x)
+            AdvancedParticleFilter(100, (x,u,p,t,noise)->0.9x + noise, g, gl, d, d; rng = Xoshiro(1), resample_threshold = 1.0)
+        end
+
+        function filtered_particles(global_seed)
+            pf = new_pf()
+            Random.seed!(global_seed)
+            for y in ([0.5], [0.1], [-0.3])
+                correct!(pf, [0.0], y)
+                predict!(pf, [0.0])
+            end
+            particles(pf)
+        end
+        @test filtered_particles(1) == filtered_particles(2)
+
+        initial_particles(global_seed, ctor) = (Random.seed!(global_seed); particles(ctor()))
+        @test initial_particles(1, new_pf) == initial_particles(2, new_pf)
+        @test initial_particles(1, new_apf) == initial_particles(2, new_apf)
+
+        # A deepcopy evolves independently of the original
+        pf = new_pf()
+        pf2 = deepcopy(pf)
+        for y in ([0.5], [0.1])
+            correct!(pf, [0.0], y); predict!(pf, [0.0])
+        end
+        for y in ([0.5], [0.1])
+            correct!(pf2, [0.0], y); predict!(pf2, [0.0])
+        end
+        @test particles(pf) == particles(pf2)
+
+        # Explicit rng argument
+        we = fill(0.1, 10)
+        @test resample(Xoshiro(2), LowLevelParticleFilters.ResampleSystematic, we) == resample(Xoshiro(2), LowLevelParticleFilters.ResampleSystematic, we)
+        for S in (LowLevelParticleFilters.ResampleSystematic, LowLevelParticleFilters.ResampleStratified, LowLevelParticleFilters.ResampleResidual)
+            w = rand(Xoshiro(0), 10); w ./= sum(w)
+            @test resample(Xoshiro(3), S, w) == resample(Xoshiro(3), S, w)
+        end
+
+        # A custom strategy that implements only the method without an rng argument
+        pfc = ParticleFilter(10, f, g, d, d, d; resampling_strategy = ResampleFirst, resample_threshold = 1.0)
+        correct!(pfc, [0.0], [0.5])
+        predict!(pfc, [0.0])
+        @test all(==(1), state(pfc).j)
+        @test @inferred(resample(pfc)) == state(pfc).j
+        @test @inferred(resample(new_pf())) isa Vector{Int}
+
+        # The default generator is seeded from the global RNG
+        function default_filtered_particles(global_seed)
+            Random.seed!(global_seed)
+            pf = ParticleFilter(100, f, g, d, d, d; resample_threshold = 1.0)
+            for y in ([0.5], [0.1], [-0.3])
+                correct!(pf, [0.0], y)
+                predict!(pf, [0.0])
+            end
+            particles(pf)
+        end
+        @test default_filtered_particles(1) == default_filtered_particles(1)
+        @test default_filtered_particles(1) != default_filtered_particles(2)
     end
 
     @testset "resample systematic" begin
