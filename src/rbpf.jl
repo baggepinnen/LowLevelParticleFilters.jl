@@ -79,7 +79,7 @@ to_mv_normal(d::AbstractMatrix) = SimpleMvNormal(d)
 to_mv_normal(d) = d
 
 """
-    RBPF{IPD,IPM,AUGD}(N::Int, kf, dynamics, nl_measurement_model::AbstractMeasurementModel, R1n, d0n; An, nu::Int, Ts=1.0, p=NullParameters(), names, rng = Xoshiro(), resample_threshold=0.1)
+    RBPF{IPD,IPM,AUGD}(N::Int, kf, dynamics, nl_measurement_model::AbstractMeasurementModel, R1n, d0n; An, nu::Int, Ts=1.0, p=NullParameters(), names, rng = Xoshiro(rand(UInt64)), resample_threshold=0.1)
 
 Rao-Blackwellized particle filter, also called "Marginalized particle filter". The filter is effectively a particle filter where each particle is a Kalman filter that is responsible for the estimation of a linear sub structure.
 
@@ -119,7 +119,7 @@ The paper contains an even more general model, where the linear part is linearly
 - If `C == 0` and `D == 0`, the measurement is not used by the Kalman filter and we may thus have an arbitrary probability distribution for the measurement noise.
 - If `An == 0`, the nonlinear state is not affected by the linear state and we may have an arbitrary probability distribution for the nonlinear state noise `R1n`. Otherwise `R1n` must be Gaussian.
 """
-function RBPF{IPD,IPM,AUGD}(N::Int, kf, dynamics, nl_measurement_model::AbstractMeasurementModel, R1n, d0n; An, nu::Int, Ts=1.0, p=NullParameters(), names, rng = Xoshiro(), resample_threshold=0.1) where {IPD, IPM,AUGD}
+function RBPF{IPD,IPM,AUGD}(N::Int, kf, dynamics, nl_measurement_model::AbstractMeasurementModel, R1n, d0n; An, nu::Int, Ts=1.0, p=NullParameters(), names, rng = Xoshiro(rand(UInt64)), resample_threshold=0.1) where {IPD, IPM,AUGD}
 
     nxn = length(d0n)
     nxl = length(kf.d0.μ)

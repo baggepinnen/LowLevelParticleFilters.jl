@@ -9,19 +9,35 @@ function shouldresample(pf::AbstractParticleFilter)
     return ne < th
 end
 
-resample(pf::AbstractParticleFilter, M::Int=num_particles(pf)) = resample(resampling_strategy(pf), expweights(pf), state(pf).j, state(pf).bins, M)
-resample(T::Type{<:ResamplingStrategy}, s::PFstate, M::Int=num_particles(s)) = resample(T, s.we, s.j, s.bins, M)
-resample(T::Type{<:ResamplingStrategy}, we::AbstractVector, M::Int=length(we)) = resample(T, we, zeros(Int,M), zeros(length(we)), M)
-resample(we::AbstractArray) = resample(ResampleSystematic,we)
+"""
+    resample([rng], pf::AbstractParticleFilter, M = num_particles(pf))
+    resample([rng], strategy::Type{<:ResamplingStrategy}, we, [j, bins], M = length(we))
 
-function resample(::Type{ResampleSystematic}, we, j, bins, M = length(we))
+Draw `M` ancestor indices according to the weights `we`. The random numbers are drawn from `rng`, which defaults to `rng(pf)` when a filter is provided, and to `Random.default_rng()` otherwise.
+"""
+resample(pf::AbstractParticleFilter, M::Int=num_particles(pf)) = resample(rng(pf), pf, M)
+# The resampling strategy is stored as a DataType and is dispatched on at run time, the type assertions keep the result inferable
+resample(rng::AbstractRNG, pf::AbstractParticleFilter, M::Int=num_particles(pf)) = resample(rng, resampling_strategy(pf), expweights(pf), state(pf).j, state(pf).bins, M)::typeof(state(pf).j)
+resample(T::Type{<:ResamplingStrategy}, s::PFstate, M::Int=num_particles(s)) = resample(Random.default_rng(), T, s, M)
+resample(rng::AbstractRNG, T::Type{<:ResamplingStrategy}, s::PFstate, M::Int=num_particles(s)) = resample(rng, T, s.we, s.j, s.bins, M)::typeof(s.j)
+resample(T::Type{<:ResamplingStrategy}, we::AbstractVector, M::Int=length(we)) = resample(Random.default_rng(), T, we, M)
+resample(rng::AbstractRNG, T::Type{<:ResamplingStrategy}, we::AbstractVector, M::Int=length(we)) = resample(rng, T, we, zeros(Int,M), zeros(length(we)), M)::Vector{Int}
+for S in (ResampleSystematic, ResampleStratified, ResampleResidual)
+    @eval resample(T::Type{$S}, we, j, bins, M = length(we)) = resample(Random.default_rng(), T, we, j, bins, M)
+end
+# Strategies that implement only resample(::Type{S}, we, j, bins, M) draw from their own source of randomness
+resample(::AbstractRNG, T::Type{<:ResamplingStrategy}, we, j, bins, M = length(we)) = resample(T, we, j, bins, M)
+resample(we::AbstractArray) = resample(ResampleSystematic,we)
+resample(rng::AbstractRNG, we::AbstractArray) = resample(rng, ResampleSystematic, we)
+
+function resample(rng::AbstractRNG, ::Type{ResampleSystematic}, we, j, bins, M = length(we))
     N = length(we)
     bins[1] = we[1]
     for i = 2:N
         bins[i] = bins[i-1] + we[i]
     end
     W = bins[N]
-    r = rand()*W/M
+    r = rand(rng)*W/M
     s = range(r, step=W/M, length=M)
     bo = 1
     for i = 1:M
@@ -36,18 +52,18 @@ function resample(::Type{ResampleSystematic}, we, j, bins, M = length(we))
     return j
 end
 
-function resample(::Type{ResampleStratified}, we, j, bins, M = length(we))
+function resample(rng::AbstractRNG, ::Type{ResampleStratified}, we, j, bins, M = length(we))
     N = length(we)
     bins[1] = we[1]
     for i = 2:N
         bins[i] = bins[i-1] + we[i]
     end
 
-    # u_i = (i - 1 + rand()) / M
+    # u_i = (i - 1 + rand(rng)) / M
     bo = 1
 
     for i = 1:M
-        u = (i - 1 + rand()) / M * bins[N]  # scale to sum(weights)
+        u = (i - 1 + rand(rng)) / M * bins[N]  # scale to sum(weights)
 
         @inbounds for b = bo:N
             if u < bins[b]
@@ -61,7 +77,7 @@ function resample(::Type{ResampleStratified}, we, j, bins, M = length(we))
     return j
 end
 
-function resample(::Type{ResampleResidual}, we, j, bins, M = length(we))
+function resample(rng::AbstractRNG, ::Type{ResampleResidual}, we, j, bins, M = length(we))
     N = length(we)
 
     wsum = zero(eltype(we))
@@ -104,7 +120,7 @@ function resample(::Type{ResampleResidual}, we, j, bins, M = length(we))
     end
 
     @inbounds for m = (num + 1):M
-        u = rand()
+        u = rand(rng)
 
         for i = 1:N
             if u < bins[i]
@@ -122,18 +138,21 @@ end
 # One only has to keep 1 values, the current upper limit, no array needed.
 # """
 """
-    draw_one_categorical(pf,w)
-    
+    draw_one_categorical([rng], pf, w)
+
+Draw an index using the random number generator `rng`, which defaults to `rng(pf)`.
+
 Obs! This function expects log-weights
 """
-function draw_one_categorical(pf,w)
+draw_one_categorical(pf, w) = draw_one_categorical(rng(pf), pf, w)
+function draw_one_categorical(rng::AbstractRNG, pf, w)
     bins = state(pf).bins
     logsumexp!(w,bins)
     for i = 2:length(w)
         bins[i] += bins[i-1]
     end
     @assert bins[end] ≈ 1 "All expweigths 0"
-    s = rand()*bins[end]
+    s = rand(rng)*bins[end]
     # ind = findfirst(x->bins[x]>=s, 1:length(bins))
     midpoint = length(bins)÷2
     if s < bins[midpoint]
