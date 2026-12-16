@@ -28,6 +28,19 @@ randpd(rng, n) = (A = randn(rng, n, n); A * A' + 0.1I)
         end
     end
 
+    @testset "Structured subproblem equals the general one" begin
+        for (nx, ny) in ((1, 1), (2, 3), (4, 2)), ρ in (0.1, 1.0)
+            Σ = randpd(rng, nx + ny)
+            K = randn(rng, nx, ny)
+            M = [I(nx) -K]
+            L, _, q = gelbrich_linear_oracle(M' * M, Σ, ρ)
+            ws = LowLevelParticleFilters.WDRWorkspace(Σ, nx)
+            qs = LowLevelParticleFilters.wdr_oracle!(ws, Matrix(K'), ρ)
+            @test ws.L ≈ L rtol = 1e-8
+            @test qs ≈ q rtol = 1e-10
+        end
+    end
+
     @testset "Worst-case covariance is a saddle point" begin
         for (nx, ny) in ((1, 1), (2, 1), (3, 2)), ρ in (0.05, 0.5, 2.0)
             Σ = randpd(rng, nx + ny)

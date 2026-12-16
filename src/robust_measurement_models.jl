@@ -30,13 +30,6 @@ function wdr_blocks(S, nx)
     @views S[1:nx, 1:nx], S[1:nx, nx+1:end], S[nx+1:end, nx+1:end]
 end
 
-# Gradient of S ↦ wdr_mmse(S, nx). By Danskin's theorem it equals [I -K]ᵀ[I -K] with K = Sxy Syy⁻¹.
-function wdr_mmse_gradient(S, nx)
-    _, Sxy, Syy = wdr_blocks(S, nx)
-    K = Sxy / cholesky(Symmetric(Syy))
-    M = [I(nx) -K]
-    M' * M, K
-end
 
 #=
     L, γ, q = gelbrich_linear_oracle(D, Σ, ρ)
@@ -83,7 +76,9 @@ Least favorable covariance of the Wasserstein distributionally robust estimation
 ```
 
 where `G` is the Gelbrich distance ([`LowLevelParticleFilters.gelbrich_distance`](@ref)) and the
-first `nx` components are estimated from the remaining ones, for positive definite `Σ` and `ρ ≥ 0`, solved by the Frank–Wolfe method with exact line search.
+first `nx` components are estimated from the remaining ones, for positive definite `Σ` and `ρ ≥ 0`, solved by the Frank–Wolfe method with a line search by regula falsi on the derivative of the
+objective along the search direction. The linear subproblem only requires an eigendecomposition
+of the `nx × nx` matrix `I + KKᵀ`, since the gradient `[I -K]ᵀ[I -K]` has rank `nx`.
 The duality gap `q - tr(∇f(S) S)`, with `q` the Lagrange dual bound of the linear subproblem
 `max tr(∇f(S) L)` over the ball, is an upper bound on the suboptimality of `S`; the iteration
 stops when it is below `tol` times the objective. `info` contains the number of iterations, the gap at
@@ -92,42 +87,174 @@ A gap that is negative beyond the tolerance results from rounding errors, e.g., 
 ill-conditioned `Σ`; the iteration then stops with `converged = false`. The computations use the
 precision of `Float64` and the `LinearAlgebra` eigendecomposition.
 """
+# Buffers of the Frank–Wolfe method. The gain is stored transposed, Kt = Syy⁻¹Syx (ny × nx).
+struct WDRWorkspace
+    nx::Int
+    ny::Int
+    Σ::Matrix{Float64}
+    S::Matrix{Float64}
+    L::Matrix{Float64}
+    Δ::Matrix{Float64}
+    Kt::Matrix{Float64}    # gain of S
+    Ka::Matrix{Float64}    # gain of S + αΔ in the line search
+    Syy::Matrix{Float64}   # ny × ny
+    Syx::Matrix{Float64}   # ny × nx
+    tyx::Matrix{Float64}   # ny × nx
+    KK::Matrix{Float64}    # nx × nx
+    W::Matrix{Float64}     # n × nx
+    Y::Matrix{Float64}     # n × nx
+    WA::Matrix{Float64}    # n × nx
+    T::Matrix{Float64}     # n × nx
+    WY::Matrix{Float64}    # nx × nx
+    σ::Vector{Float64}
+    λ::Vector{Float64}
+end
+function WDRWorkspace(Σ, nx)
+    n = size(Σ, 1)
+    ny = n - nx
+    m(r, c) = zeros(r, c)
+    WDRWorkspace(nx, ny, Matrix{Float64}(Σ), m(n, n), m(n, n), m(n, n), m(ny, nx), m(ny, nx), m(ny, ny),
+        m(ny, nx), m(ny, nx), m(nx, nx), m(n, nx), m(n, nx), m(n, nx), m(n, nx), m(nx, nx), zeros(nx), zeros(nx))
+end
+
+# Kt = (Syy + αΔyy)⁻¹ (Syx + αΔyx)
+function wdr_gain!(Kt, ws, S, α = 0.0, Δ = S)
+    nx, ny = ws.nx, ws.ny
+    n = nx + ny
+    @views begin
+        ws.Syy .= S[nx+1:n, nx+1:n] .+ α .* Δ[nx+1:n, nx+1:n]
+        Kt .= S[nx+1:n, 1:nx] .+ α .* Δ[nx+1:n, 1:nx]
+    end
+    ldiv!(cholesky!(Symmetric(ws.Syy)), Kt)
+    Kt
+end
+
+# tr(M X Mᵀ) with M = [I -K], K = Ktᵀ
+function wdr_trMXM(ws, Kt, X)
+    nx, ny = ws.nx, ws.ny
+    n = nx + ny
+    @views begin
+        mul!(ws.tyx, X[nx+1:n, nx+1:n], Kt)
+        tr(X[1:nx, 1:nx]) - 2dot(Kt, X[nx+1:n, 1:nx]) + dot(Kt, ws.tyx)
+    end
+end
+
+# Objective tr(Sxx - Sxy Syy⁻¹ Syx) given the gain of S
+wdr_objective(ws, Kt, S) = (nx = ws.nx; n = size(S, 1); @views tr(S[1:nx, 1:nx]) - dot(Kt, S[nx+1:n, 1:nx]))
+
+#=
+Linear subproblem max tr(D L) over the Gelbrich ball for D = MᵀM, M = [I -K]. D has rank nx, and
+its nonzero eigenvalues λᵢ are those of MMᵀ = I + KKᵀ = UΛUᵀ with eigenvectors W = MᵀUΛ^{-1/2}.
+The maximizer L = TΣT with T = γ(γI - D)⁻¹ = I + W diag(aᵢ) Wᵀ, aᵢ = λᵢ/(γ - λᵢ), is formed
+from products with inner dimension nx. Returns the Lagrange dual bound q at γ.
+=#
+function wdr_oracle!(ws, Kt, ρ; reltol = 1e-12, maxiter = 500)
+    nx, ny = ws.nx, ws.ny
+    n = nx + ny
+    W, Y, KK, λ, σ, Σ, L = ws.W, ws.Y, ws.KK, ws.λ, ws.σ, ws.Σ, ws.L
+    mul!(KK, Kt', Kt)
+    for i in 1:nx
+        KK[i, i] += 1
+    end
+    E = eigen!(Symmetric(KK))
+    λ .= E.values
+    U = E.vectors
+    @views begin
+        W[1:nx, :] .= U
+        mul!(W[nx+1:n, :], Kt, U, -1, 0)
+    end
+    for j in 1:nx, i in 1:n
+        W[i, j] /= sqrt(λ[j])
+    end
+    mul!(Y, Σ, W)
+    for j in 1:nx
+        σ[j] = @views dot(W[:, j], Y[:, j])
+    end
+    λmax = λ[end]
+    g(s) = sum(σ[i] * (λ[i] / (λmax - λ[i] + s))^2 for i in 1:nx)
+    lo, hi = floatmin(Float64), sqrt(sum(σ[i] * λ[i]^2 for i in 1:nx)) / ρ
+    if g(lo) <= ρ^2
+        s = lo # only possible when σ vanishes along the top eigenvector (Σ singular)
+    else
+        for _ in 1:maxiter # bisection on log(s)
+            mid = sqrt(lo) * sqrt(hi)
+            g(mid) > ρ^2 ? (lo = mid) : (hi = mid)
+            hi <= lo * (1 + reltol) && break
+        end
+        s = hi
+    end
+    γ = λmax + s
+    q = γ * ρ^2
+    for j in 1:nx
+        aj = λ[j] / (λmax - λ[j] + s)
+        q += γ * σ[j] * aj
+        @views ws.WA[:, j] .= aj .* W[:, j]
+    end
+    # L = Σ + WA Yᵀ + Y WAᵀ + WA (Wᵀ Y) WAᵀ
+    mul!(ws.WY, W', Y)
+    mul!(ws.T, ws.WA, ws.WY)
+    L .= Σ
+    mul!(L, ws.WA, Y', 1, 1)
+    mul!(L, Y, ws.WA', 1, 1)
+    mul!(L, ws.T, ws.WA', 1, 1)
+    for j in 1:n, i in j+1:n # symmetrize
+        L[i, j] = L[j, i] = (L[i, j] + L[j, i]) / 2
+    end
+    q
+end
+
 function wasserstein_worst_case(Σ, nx, ρ; tol = 1e-8, maxiter = 1000)
     ρ >= 0 || throw(ArgumentError("The radius ρ must be nonnegative, got $ρ"))
-    S = Matrix(_wdr_sym(Σ))
-    issuccess(cholesky(Symmetric(S); check = false)) ||
+    Σs = Matrix{Float64}(_wdr_sym(Σ))
+    issuccess(cholesky(Symmetric(Σs); check = false)) ||
         throw(ArgumentError("The nominal covariance must be positive definite."))
+    ws = WDRWorkspace(Σs, nx)
+    S, Kt, Δ = ws.S, ws.Kt, ws.Δ
+    S .= Σs
+    wdr_gain!(Kt, ws, S)
     if ρ == 0
-        _, K = wdr_mmse_gradient(S, nx)
-        return S, (; iterations = 0, gap = 0.0, converged = true, K)
+        return copy(S), (; iterations = 0, gap = 0.0, converged = true, K = Matrix(Kt'))
     end
-    certificate(S) = (D = wdr_mmse_gradient(S, nx)[1]; (L, _, q) = gelbrich_linear_oracle(D, Σ, ρ); (D, L, q - tr(D * S)))
+    # gap = q - tr(D S) bounds the suboptimality; a gap negative beyond the tolerance indicates loss
+    # of precision, not convergence
+    certificate() = wdr_oracle!(ws, Kt, ρ) - wdr_trMXM(ws, Kt, S)
+    gapok(gap) = (f = wdr_objective(ws, Kt, S); -tol * f <= gap <= tol * f)
     k = 0
-    D, L, gap = certificate(S)
-    # A gap that is negative beyond the tolerance indicates loss of precision, not convergence
-    gapok(gap, S) = (f = wdr_mmse(S, nx); -tol * f <= gap <= tol * f)
-    converged = gapok(gap, S)
+    gap = certificate()
+    converged = gapok(gap)
     while !converged && k < maxiter && gap > 0
         k += 1
-        Δ = L - S
-        # φ(α) = wdr_mmse(S + αΔ, nx) is concave, φ'(α) = tr(D(α)Δ); bisection on the sign of φ'
-        dφ(α) = tr(wdr_mmse_gradient(S + α * Δ, nx)[1] * Δ)
-        if dφ(1.0) >= 0
+        Δ .= ws.L .- S
+        # φ(α) = objective(S + αΔ) is concave with φ'(α) = tr(D(α)Δ), decreasing in α; φ'(0) = gap > 0
+        dφ(α) = wdr_trMXM(ws, wdr_gain!(ws.Ka, ws, S, α, Δ), Δ)
+        d1 = dφ(1.0)
+        if d1 >= 0
             α = 1.0
-        else
-            a, b = 0.0, 1.0
-            for _ in 1:40
-                m = (a + b) / 2
-                dφ(m) > 0 ? (a = m) : (b = m)
+        else # Illinois variant of regula falsi for the root of φ' on (0, 1)
+            a, fa, b, fb = 0.0, gap, 1.0, d1
+            α = 0.5
+            side = 0
+            for _ in 1:60
+                α = (a * fb - b * fa) / (fb - fa)
+                fα = dφ(α)
+                if fα > 0
+                    a, fa = α, fα
+                    side == 1 && (fb /= 2)
+                    side = 1
+                else
+                    b, fb = α, fα
+                    side == -1 && (fa /= 2)
+                    side = -1
+                end
+                (b - a <= 1e-10 || abs(fα) <= 1e-3 * tol * gap) && break
             end
-            α = (a + b) / 2
         end
-        S = _wdr_sym(S + α * Δ)
-        D, L, gap = certificate(S)
-        converged = gapok(gap, S)
+        S .+= α .* Δ
+        wdr_gain!(Kt, ws, S)
+        gap = certificate()
+        converged = gapok(gap)
     end
-    _, K = wdr_mmse_gradient(S, nx)
-    S, (; iterations = k, gap, converged, K)
+    copy(S), (; iterations = k, gap, converged, K = Matrix(Kt'))
 end
 
 """
@@ -142,11 +269,11 @@ attained at mean `μ`.
 """
 function worst_case_mse(K, Σ, nx, ρ)
     ρ >= 0 || throw(ArgumentError("The radius ρ must be nonnegative, got $ρ"))
-    M = [I(nx) -K]
-    D = M' * M
-    ρ <= 0 && return tr(D * Σ)
-    L, _ = gelbrich_linear_oracle(D, Σ, ρ)
-    tr(D * L)
+    ws = WDRWorkspace(Matrix{Float64}(_wdr_sym(Σ)), nx)
+    Kt = Matrix{Float64}(K')
+    ρ == 0 && return wdr_trMXM(ws, Kt, ws.Σ)
+    wdr_oracle!(ws, Kt, ρ)
+    wdr_trMXM(ws, Kt, ws.L)
 end
 
 ## Measurement models ========================================================================
@@ -201,8 +328,7 @@ worst-case problem; it does not reject outliers, since the estimator is affine i
 The radius `ρ` is a tuning parameter, see the tutorial
 [Distributionally robust measurement updates](@ref). The least favorable covariance is computed
 by [`LowLevelParticleFilters.wasserstein_worst_case`](@ref), with tolerance `tol` and at most
-`maxiter` iterations; the cost of a correction is a few eigendecompositions of a matrix of size
-`nx + ny` per iteration.
+`maxiter` iterations; each iteration requires an eigendecomposition of an `nx × nx` matrix.
 
 # Extended help
 Two variants that are not part of the original method separate the effect of the robust gain from
@@ -332,13 +458,21 @@ end
 function kl_inflate(P, c)
     c <= 0 && return P
     λ, V = eigen(Symmetric(P))
-    kl(θ) = sum(1 / (1 - θ * l) - 1 + log(1 - θ * l) for l in λ) / 2
+    # KL(θ) = ½ Σᵢ [1/(1 - θλᵢ) - 1 + log(1 - θλᵢ)] is convex and increasing on [0, 1/λmax), with
+    # KL'(θ) = ½ Σᵢ θλᵢ²/(1 - θλᵢ)²; safeguarded Newton iteration
+    kl(θ) = sum(1 / (1 - θ * l) - 1 + log1p(-θ * l) for l in λ) / 2
+    dkl(θ) = sum(θ * l^2 / (1 - θ * l)^2 for l in λ) / 2
     lo, hi = 0.0, 1 / λ[end]
+    θ = sqrt(2c / sum(abs2, λ)) # root of the quadratic approximation KL ≈ θ²Σλᵢ²/4
+    θ >= hi && (θ = hi / 2)
     for _ in 1:100
-        m = (lo + hi) / 2
-        kl(m) < c ? (lo = m) : (hi = m)
+        f = kl(θ) - c
+        abs(f) <= 1e-12 * c && break
+        f < 0 ? (lo = θ) : (hi = θ)
+        θn = θ - f / dkl(θ)
+        θ = lo < θn < hi ? θn : (lo + hi) / 2
+        hi - lo <= 1e-15 * hi && break
     end
-    θ = lo
     _wdr_sym(V * Diagonal(λ ./ (1 .- θ .* λ)) * V')
 end
 

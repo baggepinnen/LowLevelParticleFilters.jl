@@ -60,7 +60,7 @@ plot!(solk.t, reduce(hcat, x)'; sp = [1 2], c = :black, label = ["x1 true" "x2 t
 
 ## Computational cost
 
-A correction with [`WassersteinMeasurementModel`](@ref) solves a convex program by the Frank–Wolfe method. Each iteration requires an eigendecomposition of a matrix of size `nx + ny` and a line search by bisection, and the number of iterations grows with the radius (typically 2 to 30). For `nx = 32` and `ny = 16`, a correction takes 2 to 8 ms on one core of a current processor, 200 to 800 times the time of a Kalman correction. The iteration counts of all corrections are collected in `model.stats`; a correction whose worst-case problem did not converge emits a warning. A correction with [`KLMeasurementModel`](@ref) requires one eigendecomposition of the predicted covariance and a scalar root search.
+A correction with [`WassersteinMeasurementModel`](@ref) solves a convex program by the Frank–Wolfe method. Each iteration requires an eigendecomposition of an `nx × nx` matrix, a few matrix products of size `(nx + ny) × nx`, and a line search with Cholesky factorizations of `ny × ny` matrices; the number of iterations grows with the radius (typically 2 to 30). For `nx = 32` and `ny = 16`, a correction takes 0.7 to 1.6 ms on one core of a current processor, 70 to 160 times the time of a Kalman correction; most of it is spent in the eigendecompositions. The iteration counts of all corrections are collected in `model.stats`; a correction whose worst-case problem did not converge emits a warning. A correction with [`KLMeasurementModel`](@ref) requires one eigendecomposition of the predicted covariance and a scalar root search.
 
 ## Limitations
 
