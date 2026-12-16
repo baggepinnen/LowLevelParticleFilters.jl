@@ -140,11 +140,11 @@ for a [`LinearMeasurementModel`](@ref), by linearization at `kf.x` for an
 
 Together with `kf.x` and `kf.R`, these moments determine the joint Gaussian approximation of state
 and output on which a correction acts, which makes the function the building block of measurement
-models that modify the correction of another model, such as [`QuantizedMeasurementModel`](@ref),
-[`WassersteinMeasurementModel`](@ref) and [`KLMeasurementModel`](@ref). A custom model `M` with an
-inner model `inner` implements `correct!(kf::AbstractKalmanFilter, model::M, u, y, p, t; R2)` by
-calling `output_moments(kf, model.inner, u, p, t, R2)`, updating `kf.x` and `kf.R`, and returning
-a named tuple `(; ll, e, S, Sᵪ, K)`. This requires a filter that stores the covariance of its
+models that modify the correction of another model, such as [`QuantizedMeasurementModel`](@ref).
+A custom model `M` with an inner model `inner` implements
+`correct!(kf::AbstractKalmanFilter, model::M, u, y, p, t; R2)` by calling
+`output_moments(kf, model.inner, u, p, t, R2)`, updating `kf.x` and `kf.R`, and returning a named
+tuple `(; ll, e, S, Sᵪ, K)`. This requires a filter that stores the covariance of its
 estimate in `kf.R`, i.e., not a square-root or ensemble filter.
 
 A cross-covariance `R12` between the dynamics and measurement noise of `model` is not included in

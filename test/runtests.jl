@@ -777,9 +777,9 @@ end
     include("test_quantized.jl")
 end
 
-@testset "robust measurement models" begin
-    @info "Testing robust measurement models"
-    include("test_robust_measurement_models.jl")
+@testset "constant Jacobians" begin
+    @info "Testing constant Jacobians"
+    include("test_constant_jacobians.jl")
 end
 
 @testset "multistep" begin

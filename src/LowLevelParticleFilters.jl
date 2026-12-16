@@ -8,7 +8,7 @@ export RBPF, RBParticle, RBMeasurementModel
 export MUKF, LinearizedDynamics
 export ReactantParticleFilter, randn_noise
 export UIKalmanFilter, FilterPosDefException
-export LinearMeasurementModel, EKFMeasurementModel, IEKFMeasurementModel, UKFMeasurementModel, CompositeMeasurementModel, QuantizedMeasurementModel, WassersteinMeasurementModel, KLMeasurementModel
+export LinearMeasurementModel, EKFMeasurementModel, IEKFMeasurementModel, UKFMeasurementModel, CompositeMeasurementModel, QuantizedMeasurementModel
 export KalmanFilteringSolution, KalmanSmoothingSolution, ParticleFilteringSolution
 export loglik_residuals!
 export FFBSi, GenealogySmoother, ParticleGibbsSmoother
@@ -178,7 +178,6 @@ include("rbpf.jl")
 include("mukf.jl")
 include("uikf.jl")
 include("enkf.jl")
-include("robust_measurement_models.jl")
 include("multistep.jl")
 include("paramest.jl")
 include("reactant_particle_filter.jl")
@@ -189,7 +188,7 @@ index(f::AbstractFilter) = f.t
 @static if VERSION >= v"1.11.0-DEV.469"
     eval(Expr(:public, :sse, :prediction_errors!, :multistep_sse, :multistep_prediction_errors!, :ismissing_measurement,
         :triangular, :invtriangular, :factor_from_logchol, :cov_from_logchol, :logchol_from_cov, :reconstruct_filter, :SimpleMvNormal,
-        :output_moments, :wasserstein_worst_case, :worst_case_mse, :gelbrich_distance))
+        :output_moments))
 end
 
 if !isdefined(Base, :get_extension) # Backwards compat

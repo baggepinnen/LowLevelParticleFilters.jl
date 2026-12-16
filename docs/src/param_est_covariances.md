@@ -6,8 +6,9 @@ The covariance matrices ``R_1`` of the dynamics noise and ``R_2`` of the measure
 - the number of covariance parameters that can be determined from data,
 - estimation of a physically structured parameterization of the covariance matrices using a custom cost function,
 - estimation when the noise enters through a noise input of the dynamics,
-- MAP estimation for short data sets, and
-- validation of the tuned filter.
+- MAP estimation for short data sets,
+- validation of the tuned filter, and
+- the forgetting factor as a one-parameter remedy for model errors.
 
 ## Model and data
 
@@ -226,6 +227,50 @@ sampleplot(res_diag.filter, u[1:Tsim], 10; plotx = false, label = "")
 plot!(range(0, step = Ts, length = Tsim), reduce(vcat, y[1:Tsim]), c = :black, lw = 2, label = "Measured")
 DisplayAs.PNG(Plots.current()) # hide
 ```
+
+## Model errors and the forgetting factor
+
+The covariance matrices estimated above describe the noise of a model whose structure is correct. When the model itself is inaccurate, e.g., because a parameter of the dynamics is uncertain, the propagated covariance of the estimate is too small and the filter relies too much on its prediction. Increasing ``R_1`` is one remedy, but the appropriate increase is generally not a scaled version of the nominal ``R_1``. The forgetting factor ``α > 1``, available in [`KalmanFilter`](@ref), [`SqKalmanFilter`](@ref) and [`ExtendedKalmanFilter`](@ref), instead multiplies the propagated covariance, ``R(t+1|t) = α A R(t|t) A^T + R_1``. The added covariance thus has the shape of the propagated covariance of the estimate, its magnitude is determined by a single parameter, and it changes with the covariance of the estimate, e.g., during an initial transient.
+
+The following example uses a standard benchmark of robust filtering (Sayed, IEEE TAC 2001) with an uncertain coefficient ``δ`` in the dynamics:
+```math
+x^+ = \begin{bmatrix} 0.9802 & 0.0196 + 0.099δ \\ 0 & 0.9802 \end{bmatrix} x + w, \quad y = \begin{bmatrix} 1 & -1 \end{bmatrix} x + v
+```
+The filters use the nominal model ``δ = 0``, while each simulated trajectory has a constant ``δ`` drawn uniformly from ``[-1, 1]``. We compute the mean squared error of the filtered state estimate on a set of training trajectories, and the log-likelihood of their measurements, for a range of forgetting factors:
+```@example forgetting
+using LowLevelParticleFilters, LinearAlgebra, Random, Statistics
+using LowLevelParticleFilters: SimpleMvNormal
+A(δ) = [0.9802 0.0196+0.099δ; 0 0.9802]
+C = [1.0 -1.0]
+R1 = [1.9608 0.0195; 0.0195 1.9605]
+R2 = fill(1.0, 1, 1)
+d0 = SimpleMvNormal(zeros(2), Matrix(1.0I, 2, 2))
+kf(α; δ = 0.0) = KalmanFilter(A(δ), zeros(2, 0), C, zeros(1, 0), R1, R2, d0; α)
+
+T = 300
+u = [zeros(0) for _ in 1:T]
+Random.seed!(0)
+train = [simulate(kf(1.0; δ = 2rand() - 1), u) for _ in 1:50]
+test = [simulate(kf(1.0; δ = 2rand() - 1), u) for _ in 1:200]
+
+mse(f, data) = mean(data) do (x, _, y)
+    sol = forward_trajectory(f, u, y)
+    mean(sum(abs2, sol.xt[t] - x[t]) for t in 50:T) # Initial transient excluded
+end
+αs = [1.0, 1.005, 1.01, 1.02, 1.03, 1.05, 1.1]
+mse_train = [mse(kf(α), train) for α in αs]
+ll_train = [sum(loglik(kf(α), u, y) for (_, _, y) in train) for α in αs]
+[αs mse_train ll_train]
+```
+The forgetting factor that minimizes the estimation error is considerably smaller than the one that maximizes the likelihood:
+```@example forgetting
+α_mse, α_ll = αs[argmin(mse_train)], αs[argmax(ll_train)]
+```
+On the test trajectories, the forgetting factor selected by the estimation error reduces the error substantially compared with the nominal filter, whereas the one selected by the likelihood increases it:
+```@example forgetting
+(nominal = mse(kf(1.0), test), α_mse = mse(kf(α_mse), test), α_likelihood = mse(kf(α_ll), test))
+```
+The likelihood measures the accuracy of the predicted measurements, not of the estimated state. A forgetting factor intended to make the filter robust to model errors should therefore be selected using the estimation error on simulated trajectories that represent the expected model errors. With such a selection, the forgetting factor obtains the same estimation error on this benchmark as the robust filter of Levy and Nikoukhah ("Robust state space filtering under incremental model perturbations subject to a relative entropy tolerance", IEEE TAC 2013), whose covariance inflation is also determined by a single parameter. In contrast to the adaptive filter in [Noise-adaptive Kalman filter](@ref), the forgetting factor does not depend on the measured data; it increases the covariance in the same way whether or not the prediction errors indicate a model error.
 
 ## Practical guidelines
 
