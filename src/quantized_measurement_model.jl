@@ -130,10 +130,21 @@ function truncated_normal_moments(α, β)
 end
 
 """
-    ŷ, S, Pxz = output_moments(kf, model, u, p, t, R2)
+    ŷ, S, Pxz = LowLevelParticleFilters.output_moments(kf, model, u, p, t, R2)
 
 Predicted mean `ŷ` and covariance `S` of the output of the measurement model `model`, and its
-cross-covariance `Pxz` with the state, at the current estimate of the filter `kf`.
+cross-covariance `Pxz` with the state, at the current estimate (`kf.x`, `kf.R`) of the Kalman-type
+filter `kf`. `S` includes the measurement-noise covariance `R2`. The moments are computed exactly
+for a [`LinearMeasurementModel`](@ref), by linearization at `kf.x` for an
+[`EKFMeasurementModel`](@ref) and by the unscented transform for a [`UKFMeasurementModel`](@ref).
+
+Together with `kf.x` and `kf.R`, these moments determine the joint Gaussian approximation of state
+and output on which a correction acts, which makes the function the building block of measurement
+models that modify the correction of another model, such as [`QuantizedMeasurementModel`](@ref),
+[`WassersteinMeasurementModel`](@ref) and [`KLMeasurementModel`](@ref). A custom model `M` with an
+inner model `inner` implements `correct!(kf::AbstractKalmanFilter, model::M, u, y, p, t; R2)` by
+calling `output_moments(kf, model.inner, u, p, t, R2)`, updating `kf.x` and `kf.R`, and returning
+a named tuple `(; ll, e, S, Sᵪ, K)`.
 """
 function output_moments(kf, model::LinearMeasurementModel, u, p, t, R2)
     (; x, R) = kf

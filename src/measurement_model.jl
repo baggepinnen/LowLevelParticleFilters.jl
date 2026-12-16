@@ -21,7 +21,7 @@ end
 """
     CompositeMeasurementModel(model1, model2, ...)
 
-A composite measurement model that combines multiple measurement models. This model acts as all component models concatenated. The component models correct the state sequentially, in the order in which they are given. The named tuple returned from [`correct!`](@ref) contains
+A composite measurement model that combines multiple measurement models of the same measurement. Every component model receives the full measurement vector `y` and corrects the state with it, sequentially, in the order in which the models are given; the composite model thus acts as all component models applied one after the other, and the outputs it predicts are the outputs of the component models concatenated (`ny` is the sum of their output dimensions). To correct with sensors whose measurements are separate parts of a measurement vector, call [`correct!`](@ref) once per sensor with its own measurement model and its part of the measurement, see [Sensor fusion: Using several different measurement models](@ref). The named tuple returned from [`correct!`](@ref) contains
 - `ll`: The sum of the log-likelihood of all component models
 - `e`: The concatenated innovation vector
 - `S`: A tuple of the innovation covariance matrices of the component models

@@ -8,7 +8,7 @@ export RBPF, RBParticle, RBMeasurementModel
 export MUKF, LinearizedDynamics
 export ReactantParticleFilter, randn_noise
 export UIKalmanFilter, FilterPosDefException
-export LinearMeasurementModel, EKFMeasurementModel, IEKFMeasurementModel, UKFMeasurementModel, CompositeMeasurementModel, QuantizedMeasurementModel
+export LinearMeasurementModel, EKFMeasurementModel, IEKFMeasurementModel, UKFMeasurementModel, CompositeMeasurementModel, QuantizedMeasurementModel, WassersteinMeasurementModel, KLMeasurementModel
 export KalmanFilteringSolution, KalmanSmoothingSolution, ParticleFilteringSolution
 export loglik_residuals!
 export FFBSi, GenealogySmoother, ParticleGibbsSmoother
@@ -164,6 +164,7 @@ include("kalman.jl")
 include("ukf.jl")
 include("filtering.jl")
 include("quantized_measurement_model.jl")
+include("robust_measurement_models.jl")
 include("resample.jl")
 include("utils.jl")
 include("smoothing.jl")
@@ -187,7 +188,8 @@ index(f::AbstractFilter) = f.t
 # Public, but not exported, names. The public keyword is only available on Julia v1.11 and later
 @static if VERSION >= v"1.11.0-DEV.469"
     eval(Expr(:public, :sse, :prediction_errors!, :multistep_sse, :multistep_prediction_errors!, :ismissing_measurement,
-        :triangular, :invtriangular, :factor_from_logchol, :cov_from_logchol, :logchol_from_cov, :reconstruct_filter, :SimpleMvNormal))
+        :triangular, :invtriangular, :factor_from_logchol, :cov_from_logchol, :logchol_from_cov, :reconstruct_filter, :SimpleMvNormal,
+        :output_moments, :wasserstein_worst_case, :worst_case_mse, :gelbrich_distance))
 end
 
 if !isdefined(Base, :get_extension) # Backwards compat

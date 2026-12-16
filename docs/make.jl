@@ -46,6 +46,7 @@ makedocs(
                   "Fault detection" => "fault_detection.md",
                   "Missing data and outliers" => "missing_data.md",
                   "Quantized measurements" => "quantized_measurements.md",
+                  "Distributionally robust measurement updates" => "robust_measurement_models.md",
                   "Unscented transform" => "ut.md",
                   "Disturbance gallery" => "disturbance_gallery.md",
                   "Influence of sample rate on performance" => "sample_rate.md",
