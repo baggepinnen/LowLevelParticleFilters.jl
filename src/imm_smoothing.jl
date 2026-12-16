@@ -299,7 +299,7 @@ function _oop_dynamics(kf::Union{ExtendedKalmanFilter{IPD}, UnscentedKalmanFilte
     end
 end
 
-_dynamics_jacobian(kf::ExtendedKalmanFilter, x, u, p, t) = copy(kf.Ajac(x, u, p, t))
+_dynamics_jacobian(kf::ExtendedKalmanFilter, x, u, p, t) = copy(get_mat(kf.Ajac, x, u, p, t))
 
 function _dynamics_jacobian(kf::UnscentedKalmanFilter, x, u, p, t)
     f = _oop_dynamics(kf)

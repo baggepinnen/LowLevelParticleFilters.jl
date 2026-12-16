@@ -27,7 +27,8 @@ If the former constructor is used, the number of inputs to the system dynamics, 
 
 By default, the filter will internally linearize the dynamics using ForwardDiff. User provided Jacobian functions
 can be provided as keyword arguments `Ajac` and `Cjac`. These functions should have the signature
-`(x,u,p,t)::AbstractMatrix` where `x` is the state, `u` is the input, `p` is the parameters, and `t` is the time.
+`(x,u,p,t)::AbstractMatrix` where `x` is the state, `u` is the input, `p` is the parameters, and `t` is the time. A constant
+Jacobian may be given as a matrix instead of a function (see [`LowLevelParticleFilters.get_mat`](@ref)).
 
 The dynamics and measurement function are on the following form:
 ```
@@ -152,7 +153,7 @@ If a custom `R1` is provided, it must be the upper triangular Cholesky factor (o
 function predict!(kf::SqExtendedKalmanFilter{IPD}, u, p = parameters(kf), t::Real = index(kf)*kf.Ts;
                   R1 = get_mat(kf.R1, kf.x, u, p, t), α = kf.α) where IPD
     (; x, R) = kf
-    A = kf.Ajac(x, u, p, t)
+    A = get_mat(kf.Ajac, x, u, p, t)
 
     # Nonlinear state prediction
     if IPD
@@ -202,7 +203,7 @@ function correct!(kf::SqExtendedKalmanFilter, measurement_model::EKFMeasurementM
                   R2 = get_mat(measurement_model.R2, kf.x, u, p, t)) where IPM
     (; x, R) = kf
     (; measurement, Cjac) = measurement_model
-    C = Cjac(x, u, p, t)
+    C = get_mat(Cjac, x, u, p, t)
 
     # Compute innovation
     if IPM
@@ -265,7 +266,7 @@ p=parameters(kf); lag_one=false)
     Rlag = lag_one ? similar(RT, T-1) : nothing
     for t = T-1:-1:1
         # A_t propagates step t -> t+1 and must be evaluated at the same point as in the forward pass
-        A = kf.Ajac(xt[t], u[t], p, (t-1)*kf.Ts)
+        A = get_mat(kf.Ajac, xt[t], u[t], p, (t-1)*kf.Ts)
 
         # Use Cholesky factors directly
         Rt_cov = Rt[t]'*Rt[t]
@@ -314,5 +315,5 @@ function reset!(kf::SqExtendedKalmanFilter; x0 = kf.d0.μ)
 end
 
 # For smooth_mbf and plotting
-get_A(kf::Union{ExtendedKalmanFilter, SqExtendedKalmanFilter}, x, u, p, t) = kf.Ajac(x,u,p,t)
-get_C(kf::Union{ExtendedKalmanFilter, SqExtendedKalmanFilter}, x, u, p, t) = kf.Cjac(x,u,p,t)
+get_A(kf::Union{ExtendedKalmanFilter, SqExtendedKalmanFilter}, x, u, p, t) = get_mat(kf.Ajac, x, u, p, t)
+get_C(kf::Union{ExtendedKalmanFilter, SqExtendedKalmanFilter}, x, u, p, t) = get_mat(kf.Cjac, x, u, p, t)

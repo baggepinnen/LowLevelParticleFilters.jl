@@ -162,7 +162,7 @@ end
 
 function output_moments(kf, model::EKFMeasurementModel{IPM}, u, p, t, R2) where IPM
     (; x, R) = kf
-    C = model.Cjac(x, u, p, t)
+    C = get_mat(model.Cjac, x, u, p, t)
     if IPM
         ŷ = zeros(promote_type(eltype(x), eltype(R)), model.ny)
         model.measurement(ŷ, x, u, p, t)

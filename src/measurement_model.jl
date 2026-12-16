@@ -275,7 +275,7 @@ A measurement model for the Extended Kalman Filter.
 - `measurement`: The measurement function `y = h(x, u, p, t)`
 - `R2`: The measurement noise covariance matrix
 - `ny`: The number of measurement variables
-- `Cjac`: The Jacobian of the measurement function `Cjac(x, u, p, t)`. If none is provided, ForwardDiff will be used.
+- `Cjac`: The Jacobian of the measurement function `Cjac(x, u, p, t)`, or a matrix if the Jacobian is constant. If none is provided, ForwardDiff will be used.
 - `R12`: Cross-covariance between dynamics noise at step `k` and measurement noise at step `k+1`. See Simon, D.: "Optimal state estimation: Kalman, H Infinity, and nonlinear approaches" sec. 7.1
 """
 EKFMeasurementModel{IPM}(
@@ -426,7 +426,7 @@ A measurement model for the Iterated Extended Kalman Filter.
 - `measurement`: The measurement function `y = h(x, u, p, t)`
 - `R2`: The measurement noise covariance matrix
 - `ny`: The number of measurement variables
-- `Cjac`: The Jacobian of the measurement function `Cjac(x, u, p, t)`. If none is provided, ForwardDiff will be used.
+- `Cjac`: The Jacobian of the measurement function `Cjac(x, u, p, t)`, or a matrix if the Jacobian is constant. If none is provided, ForwardDiff will be used.
 - `R12`: Cross-covariance between dynamics noise at step `k` and measurement noise at step `k+1`. See Simon, D.: "Optimal state estimation: Kalman, H Infinity, and nonlinear approaches" sec. 7.1
 - `step`: The step size in the Gauss-Newton method. Should be Float64 between 0 and 1.
 - `maxiters`: The maximum number of iterations of the Gauss-Newton method inside the IEKF

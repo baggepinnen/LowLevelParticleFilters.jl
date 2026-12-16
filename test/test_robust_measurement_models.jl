@@ -105,7 +105,7 @@ randpd(rng, n) = (A = randn(rng, n, n); A * A' + 0.1I)
     R = fill(1.0, 1, 1)
     kf = KalmanFilter(A, zeros(2, 0), C, zeros(1, 0), Q, R)
     lin = LinearMeasurementModel(C, 0, R)
-    robust(mm) = ExtendedKalmanFilter((x, u, p, t) -> A * x, mm, Q; nu = 0, Ajac = (x, u, p, t) -> A)
+    robust(mm) = ExtendedKalmanFilter((x, u, p, t) -> A * x, mm, Q; nu = 0, Ajac = A)
     u = [zeros(0) for _ in 1:100]
     Random.seed!(3)
     x, uu, y = simulate(kf, u)
@@ -186,6 +186,26 @@ randpd(rng, n) = (A = randn(rng, n, n); A * A' + 0.1I)
         sks = forward_trajectory(klfs, u, [SVector{1}(yi) for yi in y])
         @test sks.Rt[end] isa SMatrix{2, 2}
         @test reduce(hcat, sks.xt) ≈ reduce(hcat, sk.xt) rtol = 1e-8
+    end
+
+    @testset "Constant Jacobians as matrices" begin
+        ekfm = ExtendedKalmanFilter((x, u, p, t) -> A * x, (x, u, p, t) -> C * x, Q, R; nu = 0, Ajac = A, Cjac = C)
+        @test ekfm.Ajac === A
+        solm = forward_trajectory(ekfm, u, y)
+        @test reduce(hcat, solm.xt) ≈ reduce(hcat, sol.xt)
+        @test solm.ll ≈ sol.ll
+        smm = smooth(solm, ekfm)
+        smk = smooth(sol, kf)
+        @test reduce(hcat, smm.xT) ≈ reduce(hcat, smk.xT)
+        sqm = SqExtendedKalmanFilter((x, u, p, t) -> A * x, (x, u, p, t) -> C * x, Q, R; nu = 0, Ajac = A, Cjac = C)
+        @test reduce(hcat, forward_trajectory(sqm, u, y).xt) ≈ reduce(hcat, sol.xt)
+        iekf = IteratedExtendedKalmanFilter((x, u, p, t) -> A * x, (x, u, p, t) -> C * x, Q, R; nu = 0, Ajac = A, Cjac = C)
+        @test reduce(hcat, forward_trajectory(iekf, u, y).xt) ≈ reduce(hcat, sol.xt)
+        emm = EKFMeasurementModel{Float64, false}((x, u, p, t) -> C * x, R; nx = 2, ny = 1, Cjac = C)
+        k1, k2 = deepcopy(kf), deepcopy(kf)
+        reset!(k1); reset!(k2)
+        correct!(k1, emm, u[1], y[1]); correct!(k2, u[1], y[1])
+        @test k1.x ≈ k2.x
     end
 
     @testset "Review regressions" begin
