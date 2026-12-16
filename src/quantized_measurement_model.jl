@@ -142,7 +142,8 @@ Together with `kf.x` and `kf.R`, these moments determine the joint Gaussian appr
 and output on which a correction acts, which makes the function the building block of measurement
 models that modify the correction of another model, such as [`QuantizedMeasurementModel`](@ref).
 A custom model `M` with an inner model `inner` implements
-`correct!(kf::AbstractKalmanFilter, model::M, u, y, p, t; R2)` by calling
+`correct!(kf::AbstractKalmanFilter, model::M, u, y, p = parameters(kf), t = index(kf) * kf.Ts;
+R2 = get_mat(model.inner.R2, kf.x, u, p, t))` by calling
 `output_moments(kf, model.inner, u, p, t, R2)`, updating `kf.x` and `kf.R`, and returning a named
 tuple `(; ll, e, S, Sᵪ, K)`. This requires a filter that stores the covariance of its
 estimate in `kf.R`, i.e., not a square-root or ensemble filter.

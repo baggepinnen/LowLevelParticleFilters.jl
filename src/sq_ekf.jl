@@ -28,7 +28,7 @@ If the former constructor is used, the number of inputs to the system dynamics, 
 By default, the filter will internally linearize the dynamics using ForwardDiff. User provided Jacobian functions
 can be provided as keyword arguments `Ajac` and `Cjac`. These functions should have the signature
 `(x,u,p,t)::AbstractMatrix` where `x` is the state, `u` is the input, `p` is the parameters, and `t` is the time. A constant
-Jacobian may be given as a matrix instead of a function (see [`LowLevelParticleFilters.get_mat`](@ref)).
+Jacobian may be given as a matrix instead of a function.
 
 The dynamics and measurement function are on the following form:
 ```
