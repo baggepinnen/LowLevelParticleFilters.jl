@@ -35,9 +35,31 @@ randpd(rng, n) = (A = randn(rng, n, n); A * A' + 0.1I)
             M = [I(nx) -K]
             L, _, q = gelbrich_linear_oracle(M' * M, Σ, ρ)
             ws = LowLevelParticleFilters.WDRWorkspace(Σ, nx)
-            qs = LowLevelParticleFilters.wdr_oracle!(ws, Matrix(K'), ρ)
+            ws.Kt = Matrix(K')
+            qs = LowLevelParticleFilters.wdr_oracle!(ws, ρ)
             @test ws.L ≈ L rtol = 1e-8
             @test qs ≈ q rtol = 1e-10
+            # static arrays
+            n = nx + ny
+            wss = LowLevelParticleFilters.WDRWorkspace(SMatrix{n, n}(Σ), Val(nx))
+            wss.Kt = SMatrix{ny, nx}(K')
+            @test LowLevelParticleFilters.wdr_oracle!(wss, ρ) ≈ q rtol = 1e-10
+            @test wss.L isa SMatrix{n, n}
+            @test wss.L ≈ L rtol = 1e-8
+        end
+    end
+
+    @testset "Static arrays" begin
+        for (nx, ny) in ((1, 1), (2, 1), (3, 2)), ρ in (0.1, 1.0)
+            n = nx + ny
+            Σ = randpd(rng, n)
+            S, info = wasserstein_worst_case(Σ, nx, ρ)
+            Ss, infos = wasserstein_worst_case(SMatrix{n, n}(Σ), Val(nx), ρ)
+            @test Ss isa SMatrix{n, n}
+            @test infos.K isa SMatrix{nx, ny}
+            @test Ss ≈ S rtol = 1e-6
+            @test infos.iterations == info.iterations
+            @test worst_case_mse(infos.K, SMatrix{n, n}(Σ), Val(nx), ρ) ≈ worst_case_mse(info.K, Σ, nx, ρ) rtol = 1e-8
         end
     end
 
@@ -152,7 +174,18 @@ randpd(rng, n) = (A = randn(rng, n, n); A * A' + 0.1I)
             SimpleMvNormal(@SVector(zeros(2)), Qs); nu = 0, Ajac = (x, u, p, t) -> As)
         ss = forward_trajectory(ekfs, u, [SVector{1}(yi) for yi in y])
         @test ss.xt[end] isa SVector{2}
+        @test ss.Rt[end] isa SMatrix{2, 2}
         @test reduce(hcat, ss.xt) ≈ reduce(hcat, sw.xt)
+        # a static correction allocates only the workspace
+        ys = SVector{1}(y[1])
+        correct!(deepcopy(ekfs), @SVector(zeros(0)), ys, ekfs.p, 0.0)
+        g = deepcopy(ekfs)
+        @test (@allocated correct!(g, @SVector(zeros(0)), ys, ekfs.p, 0.0)) < 2000
+        klfs = ExtendedKalmanFilter((x, u, p, t) -> As * x, KLMeasurementModel(LinearMeasurementModel(Cs, 0, Rs), 1e-3), Qs,
+            SimpleMvNormal(@SVector(zeros(2)), Qs); nu = 0, Ajac = (x, u, p, t) -> As)
+        sks = forward_trajectory(klfs, u, [SVector{1}(yi) for yi in y])
+        @test sks.Rt[end] isa SMatrix{2, 2}
+        @test reduce(hcat, sks.xt) ≈ reduce(hcat, sk.xt) rtol = 1e-8
     end
 
     @testset "Review regressions" begin

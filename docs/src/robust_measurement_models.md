@@ -28,9 +28,9 @@ A0 = A(0.0)
 
 kf = KalmanFilter(A0, zeros(2, 0), C, zeros(1, 0), Q, R, d0)
 lin = LinearMeasurementModel(C, 0, R)
-robust(mm) = ExtendedKalmanFilter((x, u, p, t) -> A0 * x, mm, Q, d0; nu = 0, Ajac = (x, u, p, t) -> A0)
-wkf = robust(WassersteinMeasurementModel(lin, 0.15))
-klkf = robust(KLMeasurementModel(lin, 1e-4))
+make_filter(mm) = ExtendedKalmanFilter((x, u, p, t) -> A0 * x, mm, Q, d0; nu = 0, Ajac = (x, u, p, t) -> A0)
+wkf = make_filter(WassersteinMeasurementModel(lin, 0.15))
+klkf = make_filter(KLMeasurementModel(lin, 1e-4))
 
 # Data generated with δ = 1
 true_kf = KalmanFilter(A(1.0), zeros(2, 0), C, zeros(1, 0), Q, R, d0)

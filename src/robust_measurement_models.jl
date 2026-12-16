@@ -85,80 +85,87 @@ stops when it is below `tol` times the objective. `info` contains the number of 
 the returned `S`, whether the tolerance was reached (`converged`), and the gain `K = Sxy Syy⁻¹`.
 A gap that is negative beyond the tolerance results from rounding errors, e.g., for a very
 ill-conditioned `Σ`; the iteration then stops with `converged = false`. The computations use the
-precision of `Float64` and the `LinearAlgebra` eigendecomposition.
+precision of `Float64` and the `LinearAlgebra` eigendecomposition. For a static matrix `Σ`
+(StaticArrays), the computations use static arrays and allocate no heap memory beyond the
+workspace; `nx` may then be given as `Val(nx)` for type stability.
 """
-# Buffers of the Frank–Wolfe method. The gain is stored transposed, Kt = Syy⁻¹Syx (ny × nx).
-struct WDRWorkspace
+#=
+Buffers of the Frank–Wolfe method. The gain is stored transposed, Kt = Syy⁻¹Syx (ny × nx). For
+mutable arrays the fields are updated in place; for static arrays, `@bangbang` rebinds the fields of
+the (mutable) workspace to new values, so the same code serves both.
+=#
+mutable struct WDRWorkspace{MS, MK, MYY, MKK, MW, V}
     nx::Int
     ny::Int
-    Σ::Matrix{Float64}
-    S::Matrix{Float64}
-    L::Matrix{Float64}
-    Δ::Matrix{Float64}
-    Kt::Matrix{Float64}    # gain of S
-    Ka::Matrix{Float64}    # gain of S + αΔ in the line search
-    Syy::Matrix{Float64}   # ny × ny
-    Syx::Matrix{Float64}   # ny × nx
-    tyx::Matrix{Float64}   # ny × nx
-    KK::Matrix{Float64}    # nx × nx
-    W::Matrix{Float64}     # n × nx
-    Y::Matrix{Float64}     # n × nx
-    WA::Matrix{Float64}    # n × nx
-    T::Matrix{Float64}     # n × nx
-    WY::Matrix{Float64}    # nx × nx
-    σ::Vector{Float64}
-    λ::Vector{Float64}
+    Σ::MS      # n × n
+    S::MS
+    L::MS
+    Δ::MS
+    Kt::MK     # gain of S, ny × nx
+    Ka::MK     # gain of S + αΔ in the line search
+    tyx::MK
+    Syy::MYY   # ny × ny
+    KK::MKK    # nx × nx
+    WY::MKK
+    W::MW      # n × nx
+    Y::MW
+    WA::MW
+    T::MW
+    σ::V       # nx
+    a::V
 end
-function WDRWorkspace(Σ, nx)
+function WDRWorkspace(Σ::AbstractMatrix, nx::Integer)
     n = size(Σ, 1)
     ny = n - nx
     m(r, c) = zeros(r, c)
-    WDRWorkspace(nx, ny, Matrix{Float64}(Σ), m(n, n), m(n, n), m(n, n), m(ny, nx), m(ny, nx), m(ny, ny),
-        m(ny, nx), m(ny, nx), m(nx, nx), m(n, nx), m(n, nx), m(n, nx), m(n, nx), m(nx, nx), zeros(nx), zeros(nx))
+    WDRWorkspace(nx, ny, Matrix{Float64}(Σ), m(n, n), m(n, n), m(n, n), m(ny, nx), m(ny, nx), m(ny, nx),
+        m(ny, ny), m(nx, nx), m(nx, nx), m(n, nx), m(n, nx), m(n, nx), m(n, nx), zeros(nx), zeros(nx))
+end
+function WDRWorkspace(Σ::StaticMatrix{N, N}, ::Val{NX}) where {N, NX}
+    NY = N - NX
+    T = float(eltype(Σ))
+    z(r, c) = zeros(SMatrix{r, c, T})
+    WDRWorkspace(NX, NY, SMatrix{N, N, T}(Σ), z(N, N), z(N, N), z(N, N), z(NY, NX), z(NY, NX), z(NY, NX),
+        z(NY, NY), z(NX, NX), z(NX, NX), z(N, NX), z(N, NX), z(N, NX), z(N, NX), zeros(SVector{NX, T}), zeros(SVector{NX, T}))
+end
+WDRWorkspace(Σ::StaticMatrix, nx::Integer) = WDRWorkspace(Σ, Val(nx))
+WDRWorkspace(Σ::AbstractMatrix, ::Val{NX}) where NX = WDRWorkspace(Σ, NX)
+
+# Blocks of an n × n matrix, given a matrix with the size of the transposed gain (ny × nx)
+_xx(S, K) = (nx = size(K, 2); view(S, 1:nx, 1:nx))
+_yx(S, K) = (nx = size(K, 2); n = size(S, 1); view(S, nx+1:n, 1:nx))
+_yy(S, K) = (nx = size(K, 2); n = size(S, 1); view(S, nx+1:n, nx+1:n))
+_xx(S::StaticMatrix, ::StaticMatrix{NY, NX}) where {NY, NX} = S[StaticArrays.SUnitRange{1, NX}(), StaticArrays.SUnitRange{1, NX}()]
+_yx(S::StaticMatrix, ::StaticMatrix{NY, NX}) where {NY, NX} = S[StaticArrays.SUnitRange{NX + 1, NY}(), StaticArrays.SUnitRange{1, NX}()]
+_yy(S::StaticMatrix, ::StaticMatrix{NY, NX}) where {NY, NX} = S[StaticArrays.SUnitRange{NX + 1, NY}(), StaticArrays.SUnitRange{NX + 1, NY}()]
+
+_mutable(x) = MaybeInplace.setindex_trait(x) === MaybeInplace.CanSetindex()
+
+# Y \ K for symmetric positive definite Y, in place (overwriting Y and K) when they are mutable
+_cholsolve!!(Y, K) = _mutable(K) ? ldiv!(cholesky!(Symmetric(Y)), K) : cholesky(Symmetric(Y)) \ K
+
+# K = (Syy + αΔyy)⁻¹ (Syx + αΔyx), using the buffers K and Y
+function _gain!!(K, Y, S, α, Δ)
+    @bangbang Y .= _yy(S, K) .+ α .* _yy(Δ, K)
+    @bangbang K .= _yx(S, K) .+ α .* _yx(Δ, K)
+    _cholsolve!!(Y, K)
 end
 
-# Kt = (Syy + αΔyy)⁻¹ (Syx + αΔyx)
-function wdr_gain!(Kt, ws, S, α = 0.0, Δ = S)
-    nx, ny = ws.nx, ws.ny
-    n = nx + ny
-    @views begin
-        ws.Syy .= S[nx+1:n, nx+1:n] .+ α .* Δ[nx+1:n, nx+1:n]
-        Kt .= S[nx+1:n, 1:nx] .+ α .* Δ[nx+1:n, 1:nx]
+function _addI!!(K)
+    _mutable(K) || return K + I
+    for i in axes(K, 1)
+        K[i, i] += 1
     end
-    ldiv!(cholesky!(Symmetric(ws.Syy)), Kt)
-    Kt
+    K
 end
 
-# tr(M X Mᵀ) with M = [I -K], K = Ktᵀ
-function wdr_trMXM(ws, Kt, X)
-    nx, ny = ws.nx, ws.ny
-    n = nx + ny
-    @views begin
-        mul!(ws.tyx, X[nx+1:n, nx+1:n], Kt)
-        tr(X[1:nx, 1:nx]) - 2dot(Kt, X[nx+1:n, 1:nx]) + dot(Kt, ws.tyx)
-    end
-end
+_symeigen!!(K) = (E = _mutable(K) ? eigen!(Symmetric(K)) : eigen(Symmetric(K)); (E.values, E.vectors))
 
-# Objective tr(Sxx - Sxy Syy⁻¹ Syx) given the gain of S
-wdr_objective(ws, Kt, S) = (nx = ws.nx; n = size(S, 1); @views tr(S[1:nx, 1:nx]) - dot(Kt, S[nx+1:n, 1:nx]))
-
-#=
-Linear subproblem max tr(D L) over the Gelbrich ball for D = MᵀM, M = [I -K]. D has rank nx, and
-its nonzero eigenvalues λᵢ are those of MMᵀ = I + KKᵀ = UΛUᵀ with eigenvectors W = MᵀUΛ^{-1/2}.
-The maximizer L = TΣT with T = γ(γI - D)⁻¹ = I + W diag(aᵢ) Wᵀ, aᵢ = λᵢ/(γ - λᵢ), is formed
-from products with inner dimension nx. Returns the Lagrange dual bound q at γ.
-=#
-function wdr_oracle!(ws, Kt, ρ; reltol = 1e-12, maxiter = 500)
-    nx, ny = ws.nx, ws.ny
-    n = nx + ny
-    W, Y, KK, λ, σ, Σ, L = ws.W, ws.Y, ws.KK, ws.λ, ws.σ, ws.Σ, ws.L
-    mul!(KK, Kt', Kt)
-    for i in 1:nx
-        KK[i, i] += 1
-    end
-    E = eigen!(Symmetric(KK))
-    λ .= E.values
-    U = E.vectors
+# W = MᵀUΛ^{-1/2} with Mᵀ = [I; -K]
+function _eigvecs!!(W, U, Kt, λ)
+    _mutable(W) || return vcat(U, -Kt * U) .* (1 ./ sqrt.(λ))'
+    nx = size(U, 1)
+    n = size(W, 1)
     @views begin
         W[1:nx, :] .= U
         mul!(W[nx+1:n, :], Kt, U, -1, 0)
@@ -166,10 +173,43 @@ function wdr_oracle!(ws, Kt, ρ; reltol = 1e-12, maxiter = 500)
     for j in 1:nx, i in 1:n
         W[i, j] /= sqrt(λ[j])
     end
-    mul!(Y, Σ, W)
-    for j in 1:nx
+    W
+end
+
+# σⱼ = wⱼᵀyⱼ for the columns of W and Y
+function _coldots!!(σ, W, Y)
+    _mutable(σ) || return typeof(σ)(ntuple(j -> dot(W[:, j], Y[:, j]), Val(length(σ))))
+    for j in eachindex(σ)
         σ[j] = @views dot(W[:, j], Y[:, j])
     end
+    σ
+end
+
+# tr(M X Mᵀ) with M = [I -K], K = Ktᵀ
+function wdr_trMXM(ws, Kt, X)
+    @bangbang ws.tyx = _yy(X, Kt) × Kt
+    tr(_xx(X, Kt)) - 2dot(Kt, _yx(X, Kt)) + dot(Kt, ws.tyx)
+end
+
+# Objective tr(Sxx - Sxy Syy⁻¹ Syx) given the gain of S
+wdr_objective(Kt, S) = tr(_xx(S, Kt)) - dot(Kt, _yx(S, Kt))
+
+#=
+Linear subproblem max tr(D L) over the Gelbrich ball for D = MᵀM, M = [I -K], with K = ws.Ktᵀ. D
+has rank nx, and its nonzero eigenvalues λᵢ are those of MMᵀ = I + KKᵀ = UΛUᵀ, with eigenvectors
+W = MᵀUΛ^{-1/2}. The maximizer L = TΣT with T = γ(γI - D)⁻¹ = I + W diag(aᵢ) Wᵀ,
+aᵢ = λᵢ/(γ - λᵢ), is formed from products with inner dimension nx. Returns the Lagrange dual bound
+q at γ.
+=#
+function wdr_oracle!(ws, ρ; reltol = 1e-12, maxiter = 500)
+    @bangbang ws.KK = ws.Kt' × ws.Kt
+    ws.KK = _addI!!(ws.KK)
+    λ, U = _symeigen!!(ws.KK)
+    ws.W = _eigvecs!!(ws.W, U, ws.Kt, λ)
+    @bangbang ws.Y = ws.Σ × ws.W
+    ws.σ = _coldots!!(ws.σ, ws.W, ws.Y)
+    σ = ws.σ
+    nx = length(λ)
     λmax = λ[end]
     g(s) = sum(σ[i] * (λ[i] / (λmax - λ[i] + s))^2 for i in 1:nx)
     lo, hi = floatmin(Float64), sqrt(sum(σ[i] * λ[i]^2 for i in 1:nx)) / ρ
@@ -184,49 +224,42 @@ function wdr_oracle!(ws, Kt, ρ; reltol = 1e-12, maxiter = 500)
         s = hi
     end
     γ = λmax + s
-    q = γ * ρ^2
-    for j in 1:nx
-        aj = λ[j] / (λmax - λ[j] + s)
-        q += γ * σ[j] * aj
-        @views ws.WA[:, j] .= aj .* W[:, j]
-    end
-    # L = Σ + WA Yᵀ + Y WAᵀ + WA (Wᵀ Y) WAᵀ
-    mul!(ws.WY, W', Y)
-    mul!(ws.T, ws.WA, ws.WY)
-    L .= Σ
-    mul!(L, ws.WA, Y', 1, 1)
-    mul!(L, Y, ws.WA', 1, 1)
-    mul!(L, ws.T, ws.WA', 1, 1)
-    for j in 1:n, i in j+1:n # symmetrize
-        L[i, j] = L[j, i] = (L[i, j] + L[j, i]) / 2
-    end
+    @bangbang ws.a .= λ ./ (λmax .- λ .+ s)
+    q = γ * ρ^2 + γ * dot(σ, ws.a)
+    # L = Σ + WA Yᵀ + Y WAᵀ + WA (Wᵀ Y) WAᵀ with WA = W diag(a)
+    @bangbang ws.WA .= ws.W .* ws.a'
+    @bangbang ws.WY = ws.W' × ws.Y
+    @bangbang ws.T = ws.WA × ws.WY
+    @bangbang ws.L .= ws.Σ
+    @bangbang ws.L += ws.WA × ws.Y'
+    @bangbang ws.L += ws.Y × ws.WA'
+    @bangbang ws.L += ws.T × ws.WA'
+    ws.L = symmetrize(ws.L)
     q
 end
 
 function wasserstein_worst_case(Σ, nx, ρ; tol = 1e-8, maxiter = 1000)
     ρ >= 0 || throw(ArgumentError("The radius ρ must be nonnegative, got $ρ"))
-    Σs = Matrix{Float64}(_wdr_sym(Σ))
-    issuccess(cholesky(Symmetric(Σs); check = false)) ||
-        throw(ArgumentError("The nominal covariance must be positive definite."))
+    Σs = _wdr_sym(Σ)
+    isposdef(Symmetric(Σs)) || throw(ArgumentError("The nominal covariance must be positive definite."))
     ws = WDRWorkspace(Σs, nx)
-    S, Kt, Δ = ws.S, ws.Kt, ws.Δ
-    S .= Σs
-    wdr_gain!(Kt, ws, S)
+    @bangbang ws.S .= ws.Σ
+    ws.Kt = _gain!!(ws.Kt, ws.Syy, ws.S, 0.0, ws.S)
     if ρ == 0
-        return copy(S), (; iterations = 0, gap = 0.0, converged = true, K = Matrix(Kt'))
+        return copy(ws.S), (; iterations = 0, gap = 0.0, converged = true, K = copy(ws.Kt'))
     end
     # gap = q - tr(D S) bounds the suboptimality; a gap negative beyond the tolerance indicates loss
     # of precision, not convergence
-    certificate() = wdr_oracle!(ws, Kt, ρ) - wdr_trMXM(ws, Kt, S)
-    gapok(gap) = (f = wdr_objective(ws, Kt, S); -tol * f <= gap <= tol * f)
+    certificate() = wdr_oracle!(ws, ρ) - wdr_trMXM(ws, ws.Kt, ws.S)
+    gapok(gap) = (f = wdr_objective(ws.Kt, ws.S); -tol * f <= gap <= tol * f)
     k = 0
     gap = certificate()
     converged = gapok(gap)
     while !converged && k < maxiter && gap > 0
         k += 1
-        Δ .= ws.L .- S
+        @bangbang ws.Δ .= ws.L .- ws.S
         # φ(α) = objective(S + αΔ) is concave with φ'(α) = tr(D(α)Δ), decreasing in α; φ'(0) = gap > 0
-        dφ(α) = wdr_trMXM(ws, wdr_gain!(ws.Ka, ws, S, α, Δ), Δ)
+        dφ(α) = (ws.Ka = _gain!!(ws.Ka, ws.Syy, ws.S, α, ws.Δ); wdr_trMXM(ws, ws.Ka, ws.Δ))
         d1 = dφ(1.0)
         if d1 >= 0
             α = 1.0
@@ -249,12 +282,12 @@ function wasserstein_worst_case(Σ, nx, ρ; tol = 1e-8, maxiter = 1000)
                 (b - a <= 1e-10 || abs(fα) <= 1e-3 * tol * gap) && break
             end
         end
-        S .+= α .* Δ
-        wdr_gain!(Kt, ws, S)
+        @bangbang ws.S .+= α .* ws.Δ
+        ws.Kt = _gain!!(ws.Kt, ws.Syy, ws.S, 0.0, ws.S)
         gap = certificate()
         converged = gapok(gap)
     end
-    copy(S), (; iterations = k, gap, converged, K = Matrix(Kt'))
+    copy(ws.S), (; iterations = k, gap, converged, K = copy(ws.Kt'))
 end
 
 """
@@ -269,11 +302,11 @@ attained at mean `μ`.
 """
 function worst_case_mse(K, Σ, nx, ρ)
     ρ >= 0 || throw(ArgumentError("The radius ρ must be nonnegative, got $ρ"))
-    ws = WDRWorkspace(Matrix{Float64}(_wdr_sym(Σ)), nx)
-    Kt = Matrix{Float64}(K')
-    ρ == 0 && return wdr_trMXM(ws, Kt, ws.Σ)
-    wdr_oracle!(ws, Kt, ρ)
-    wdr_trMXM(ws, Kt, ws.L)
+    ws = WDRWorkspace(_wdr_sym(Σ), nx)
+    ws.Kt = Σ isa StaticArray ? typeof(ws.Kt)(K') : Matrix{Float64}(K')
+    ρ == 0 && return wdr_trMXM(ws, ws.Kt, ws.Σ)
+    wdr_oracle!(ws, ρ)
+    wdr_trMXM(ws, ws.Kt, ws.L)
 end
 
 ## Measurement models ========================================================================
@@ -294,6 +327,13 @@ end
 # Innovation of the inner model, which may be customized for a UKFMeasurementModel
 robust_innovation(inner::UKFMeasurementModel, y, ŷ) = inner.innovation(y, ŷ)
 robust_innovation(inner, y, ŷ) = y .- ŷ
+
+# Static arrays are kept, other arrays are converted to dense matrices for the solvers
+_dense_or_static(X::StaticArray) = X
+_dense_or_static(X) = Matrix(X)
+# The state dimension, as a type parameter for static arrays
+_dimension(x::StaticArray) = Val(length(x))
+_dimension(x) = length(x)
 
 # Convert a result computed with dense arrays to the type stored in the filter
 _like(::SVector{N}, v) where N = SVector{N}(v)
@@ -429,20 +469,19 @@ function correct!(kf::AbstractKalmanFilter, model::WassersteinMeasurementModel, 
         push!(model.stats, 0)
         return merge(correct!(kf, model.inner, u, y, p, t; R2), (; converged = true, gap = 0.0))
     end
-    x, P = kf.x, Matrix(kf.R)
-    nx = length(x)
+    x, P = kf.x, _dense_or_static(kf.R)
     ŷ, S, Pxy = output_moments(kf, model.inner, u, p, t, R2)
-    S, Pxy = Matrix(S), Matrix(Pxy)
-    Σ = [P Pxy; Pxy' S]
-    Sw, info = wasserstein_worst_case(Σ, nx, model.ρ; model.tol, model.maxiter)
+    S, Pxy = _dense_or_static(S), _dense_or_static(Pxy)
+    Σ = vcat(hcat(P, Pxy), hcat(Pxy', S)) # hvcat would not preserve static arrays
+    Sw, info = wasserstein_worst_case(Σ, _dimension(x), model.ρ; model.tol, model.maxiter)
     push!(model.stats, info.iterations)
     info.converged || @warn("The worst-case covariance of WassersteinMeasurementModel did not converge at time step $(index(kf)) (iterations: $(info.iterations), duality gap: $(info.gap)).", maxlog = 10)
-    Sxx, Sxy, Syy = wdr_blocks(Sw, nx)
-    Syy = Matrix(Syy)
+    Kt = info.K'
+    Sxx, Syx, Syy = _xx(Sw, Kt), _yx(Sw, Kt), _dense_or_static(_yy(Sw, Kt))
     Sᵪ = cholesky(Symmetric(Syy))
     K = model.nominal_gain ? Pxy / cholesky(Symmetric(S)) : info.K
     e = robust_innovation(model.inner, y, ŷ)
-    Pnew = model.propagate_worst_case ? _wdr_sym(Sxx - info.K * Sxy') : _wdr_sym(P - K * Pxy' - Pxy * K' + K * S * K')
+    Pnew = model.propagate_worst_case ? _wdr_sym(Sxx - info.K * Syx) : _wdr_sym(P - K * Pxy' - Pxy * K' + K * S * K')
     kf.x = _like(kf.x, x + K * e)
     kf.R = _like(kf.R, Pnew)
     ll = extended_logpdf(SimpleMvNormal(PDMat(Syy, Sᵪ)), e)
@@ -480,7 +519,7 @@ function correct!(kf::AbstractKalmanFilter, model::KLMeasurementModel, u, y,
         p = parameters(kf), t::Real = index(kf) * kf.Ts; R2 = get_mat(model.R2, kf.x, u, p, t))
     check_covariance_form(kf, "KLMeasurementModel")
     P = kf.R
-    kf.R = _like(P, kl_inflate(Matrix(P), model.c))
+    kf.R = _like(P, kl_inflate(_dense_or_static(P), model.c))
     try
         correct!(kf, model.inner, u, y, p, t; R2)
     catch
