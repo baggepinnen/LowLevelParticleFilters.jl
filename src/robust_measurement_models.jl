@@ -87,7 +87,10 @@ first `nx` components are estimated from the remaining ones, for positive defini
 The duality gap `q - tr(∇f(S) S)`, with `q` the Lagrange dual bound of the linear subproblem
 `max tr(∇f(S) L)` over the ball, is an upper bound on the suboptimality of `S`; the iteration
 stops when it is below `tol` times the objective. `info` contains the number of iterations, the gap at
-the returned `S`, whether the tolerance was reached, and the gain `K = Sxy Syy⁻¹`.
+the returned `S`, whether the tolerance was reached (`converged`), and the gain `K = Sxy Syy⁻¹`.
+A gap that is negative beyond the tolerance results from rounding errors, e.g., for a very
+ill-conditioned `Σ`; the iteration then stops with `converged = false`. The computations use the
+precision of `Float64` and the `LinearAlgebra` eigendecomposition.
 """
 function wasserstein_worst_case(Σ, nx, ρ; tol = 1e-8, maxiter = 1000)
     ρ >= 0 || throw(ArgumentError("The radius ρ must be nonnegative, got $ρ"))
@@ -101,8 +104,10 @@ function wasserstein_worst_case(Σ, nx, ρ; tol = 1e-8, maxiter = 1000)
     certificate(S) = (D = wdr_mmse_gradient(S, nx)[1]; (L, _, q) = gelbrich_linear_oracle(D, Σ, ρ); (D, L, q - tr(D * S)))
     k = 0
     D, L, gap = certificate(S)
-    converged = gap <= tol * wdr_mmse(S, nx)
-    while !converged && k < maxiter
+    # A gap that is negative beyond the tolerance indicates loss of precision, not convergence
+    gapok(gap, S) = (f = wdr_mmse(S, nx); -tol * f <= gap <= tol * f)
+    converged = gapok(gap, S)
+    while !converged && k < maxiter && gap > 0
         k += 1
         Δ = L - S
         # φ(α) = wdr_mmse(S + αΔ, nx) is concave, φ'(α) = tr(D(α)Δ); bisection on the sign of φ'
@@ -119,7 +124,7 @@ function wasserstein_worst_case(Σ, nx, ρ; tol = 1e-8, maxiter = 1000)
         end
         S = _wdr_sym(S + α * Δ)
         D, L, gap = certificate(S)
-        converged = gap <= tol * wdr_mmse(S, nx)
+        converged = gapok(gap, S)
     end
     _, K = wdr_mmse_gradient(S, nx)
     S, (; iterations = k, gap, converged, K)
@@ -136,6 +141,7 @@ covariance problem also bounds the error of distributions with shifted mean, and
 attained at mean `μ`.
 """
 function worst_case_mse(K, Σ, nx, ρ)
+    ρ >= 0 || throw(ArgumentError("The radius ρ must be nonnegative, got $ρ"))
     M = [I(nx) -K]
     D = M' * M
     ρ <= 0 && return tr(D * Σ)
@@ -151,6 +157,16 @@ function check_robust_inner(inner, name)
     hasproperty(inner, :R12) && inner.R12 !== nothing &&
         throw(ArgumentError("A cross-covariance R12 between the dynamics and measurement noise is not supported by $name."))
 end
+
+# The robust corrections read and write the covariance kf.R of the state estimate
+function check_covariance_form(kf, name)
+    kf isa Union{SqKalmanFilter, SqExtendedKalmanFilter, EnsembleKalmanFilter} &&
+        throw(ArgumentError("$name requires a filter that stores the covariance of its estimate (KalmanFilter, ExtendedKalmanFilter, UnscentedKalmanFilter, IteratedExtendedKalmanFilter), got $(nameof(typeof(kf)))."))
+end
+
+# Innovation of the inner model, which may be customized for a UKFMeasurementModel
+robust_innovation(inner::UKFMeasurementModel, y, ŷ) = inner.innovation(y, ŷ)
+robust_innovation(inner, y, ŷ) = y .- ŷ
 
 # Convert a result computed with dense arrays to the type stored in the filter
 _like(::SVector{N}, v) where N = SVector{N}(v)
@@ -197,7 +213,26 @@ the effect of the propagated worst-case covariance:
 - `nominal_gain = true`: the worst-case posterior covariance is used as in the original method,
   and the mean is updated with the nominal Kalman gain `Pxy S⁻¹`.
 
-`model.stats` collects the number of Frank–Wolfe iterations of each correction.
+- `propagate_worst_case = false` and `nominal_gain = true` cannot be combined.
+
+`model.stats` collects the number of Frank–Wolfe iterations of each correction. The vector is
+shared by all filters that use the model and is not emptied by `reset!`; it can be emptied with
+`empty!(model.stats)`.
+
+The correction returns, in addition to `(; ll, e, S, Sᵪ, K)`, the fields `converged` and `gap` of
+the solution of the worst-case problem; a correction whose solution did not converge emits a
+warning. `ll` is the log-density of the innovation under the least favorable distribution, and
+`S` its covariance `S*yy`.
+
+# Limitations
+- The filter must store the covariance of its estimate; square-root and ensemble filters are not
+  supported.
+- The smoothers of the package combine the stored predictions with the corrected estimates under
+  the nominal model; smoothing a trajectory that was filtered with this model gives covariances
+  that are not those of a robust smoother.
+- The worst-case covariance is computed by an iterative method with bisections, so automatic
+  differentiation with respect to `ρ` does not give correct derivatives.
+- A cross-covariance `R12` between the dynamics and measurement noise is not supported.
 """
 struct WassersteinMeasurementModel{M <: AbstractMeasurementModel, T, RT} <: AbstractMeasurementModel
     inner::M
@@ -214,7 +249,11 @@ function WassersteinMeasurementModel(inner::AbstractMeasurementModel, ρ; tol = 
         propagate_worst_case = true, nominal_gain = false)
     check_robust_inner(inner, "WassersteinMeasurementModel")
     ρ >= 0 || throw(ArgumentError("The radius ρ must be nonnegative, got $ρ"))
-    WassersteinMeasurementModel(inner, ρ, inner.ny, inner.R2, tol, maxiter, Int[], propagate_worst_case, nominal_gain)
+    tol > 0 || throw(ArgumentError("The tolerance must be positive, got $tol"))
+    maxiter >= 0 || throw(ArgumentError("The maximum number of iterations must be nonnegative, got $maxiter"))
+    nominal_gain && !propagate_worst_case &&
+        throw(ArgumentError("The options nominal_gain = true and propagate_worst_case = false cannot be combined."))
+    WassersteinMeasurementModel(inner, ρ, inner.ny, inner.R2, Float64(tol), Int(maxiter), Int[], propagate_worst_case, nominal_gain)
 end
 
 """
@@ -227,7 +266,13 @@ predicted covariance `V = (P⁻¹ - θI)⁻¹`, where `θ ∈ (0, 1/λmax(P))` s
 whose minimax problem concerns the one-step predictor of the state over all models within relative
 entropy `c` per time step of the nominal one. Unlike Levy and Nikoukhah, the initial covariance is
 inflated as well. Every correction inflates the stored covariance, so one correction per time step
-is assumed.
+is assumed. For EKF and UKF inner models, the correction is the corresponding approximation applied
+to the inflated covariance. `ll` is the log-likelihood returned by the inner correction, computed
+with the inflated covariance.
+
+The filter must store the covariance of its estimate (square-root and ensemble filters are not
+supported), smoothing does not account for the inflation, and the inflation factor is found by
+bisection, so automatic differentiation with respect to `c` does not give correct derivatives.
 """
 struct KLMeasurementModel{M <: AbstractMeasurementModel, T, RT} <: AbstractMeasurementModel
     inner::M
@@ -245,9 +290,19 @@ const RobustModel = Union{WassersteinMeasurementModel, KLMeasurementModel}
 isinplace(model::RobustModel) = isinplace(model.inner)
 has_oop(model::RobustModel) = !isinplace(model.inner)
 measurement(model::RobustModel) = measurement(model.inner)
+# Other properties, e.g., the noise dimension `ne` of an augmented UKF model, are those of `inner`
+Base.getproperty(model::RobustModel, s::Symbol) =
+    s ∈ fieldnames(typeof(model)) ? getfield(model, s) : getproperty(getfield(model, :inner), s)
+Base.propertynames(model::RobustModel, private::Bool = false) =
+    (fieldnames(typeof(model))..., propertynames(getfield(model, :inner), private)...)
 
 function correct!(kf::AbstractKalmanFilter, model::WassersteinMeasurementModel, u, y,
         p = parameters(kf), t::Real = index(kf) * kf.Ts; R2 = get_mat(model.R2, kf.x, u, p, t))
+    check_covariance_form(kf, "WassersteinMeasurementModel")
+    if iszero(model.ρ) # the nominal correction, which also covers a singular joint covariance
+        push!(model.stats, 0)
+        return merge(correct!(kf, model.inner, u, y, p, t; R2), (; converged = true, gap = 0.0))
+    end
     x, P = kf.x, Matrix(kf.R)
     nx = length(x)
     ŷ, S, Pxy = output_moments(kf, model.inner, u, p, t, R2)
@@ -255,15 +310,23 @@ function correct!(kf::AbstractKalmanFilter, model::WassersteinMeasurementModel, 
     Σ = [P Pxy; Pxy' S]
     Sw, info = wasserstein_worst_case(Σ, nx, model.ρ; model.tol, model.maxiter)
     push!(model.stats, info.iterations)
+    info.converged || @warn("The worst-case covariance of WassersteinMeasurementModel did not converge at time step $(index(kf)) (iterations: $(info.iterations), duality gap: $(info.gap)).", maxlog = 10)
     Sxx, Sxy, Syy = wdr_blocks(Sw, nx)
     Syy = Matrix(Syy)
     Sᵪ = cholesky(Symmetric(Syy))
-    K = info.K
-    e = y .- ŷ
-    kf.x = _like(kf.x, x + (model.nominal_gain ? Pxy / cholesky(Symmetric(S)) : K) * e)
-    kf.R = _like(kf.R, model.propagate_worst_case ? _wdr_sym(Sxx - K * Sxy') : _wdr_sym(P - K * Pxy' - Pxy * K' + K * S * K'))
+    K = model.nominal_gain ? Pxy / cholesky(Symmetric(S)) : info.K
+    e = robust_innovation(model.inner, y, ŷ)
+    Pnew = model.propagate_worst_case ? _wdr_sym(Sxx - info.K * Sxy') : _wdr_sym(P - K * Pxy' - Pxy * K' + K * S * K')
+    kf.x = _like(kf.x, x + K * e)
+    kf.R = _like(kf.R, Pnew)
     ll = extended_logpdf(SimpleMvNormal(PDMat(Syy, Sᵪ)), e)
-    (; ll, e, S = Syy, Sᵪ, K)
+    (; ll, e, S = Syy, Sᵪ, K, info.converged, info.gap)
+end
+
+# Filters whose correct! methods would otherwise be ambiguous with those of the robust models
+for M in (:WassersteinMeasurementModel, :KLMeasurementModel), F in (:SqKalmanFilter, :EnsembleKalmanFilter)
+    @eval correct!(kf::$F, model::$M, u, y, p = parameters(kf), t::Real = index(kf) * kf.Ts; kwargs...) =
+        check_covariance_form(kf, $(string(M)))
 end
 
 function kl_inflate(P, c)
@@ -281,7 +344,14 @@ end
 
 function correct!(kf::AbstractKalmanFilter, model::KLMeasurementModel, u, y,
         p = parameters(kf), t::Real = index(kf) * kf.Ts; R2 = get_mat(model.R2, kf.x, u, p, t))
-    kf.R = _like(kf.R, kl_inflate(Matrix(kf.R), model.c))
-    correct!(kf, model.inner, u, y, p, t; R2)
+    check_covariance_form(kf, "KLMeasurementModel")
+    P = kf.R
+    kf.R = _like(P, kl_inflate(Matrix(P), model.c))
+    try
+        correct!(kf, model.inner, u, y, p, t; R2)
+    catch
+        kf.R = P # a failed correction leaves the predicted covariance unchanged
+        rethrow()
+    end
 end
 

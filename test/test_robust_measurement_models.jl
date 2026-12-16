@@ -72,6 +72,7 @@ randpd(rng, n) = (A = randn(rng, n, n); A * A' + 0.1I)
     lin = LinearMeasurementModel(C, 0, R)
     robust(mm) = ExtendedKalmanFilter((x, u, p, t) -> A * x, mm, Q; nu = 0, Ajac = (x, u, p, t) -> A)
     u = [zeros(0) for _ in 1:100]
+    Random.seed!(3)
     x, uu, y = simulate(kf, u)
     sol = forward_trajectory(kf, u, y)
 
@@ -139,5 +140,45 @@ randpd(rng, n) = (A = randn(rng, n, n); A * A' + 0.1I)
         ss = forward_trajectory(ekfs, u, [SVector{1}(yi) for yi in y])
         @test ss.xt[end] isa SVector{2}
         @test reduce(hcat, ss.xt) ≈ reduce(hcat, sw.xt)
+    end
+
+    @testset "Review regressions" begin
+        # loss of precision is reported, not certified
+        S, info = wasserstein_worst_case([1e12 1e12; 1e12 1e12+1], 1, 0.1)
+        @test !(info.converged && info.gap < -1e-8 * wdr_mmse(S, 1))
+        # zero radius delegates to the inner model: custom innovation and noiseless measurement
+        wrap(y, ŷ) = mod(y[1] - ŷ[1] + π, 2π) .- π
+        umm = UKFMeasurementModel{Float64, false, false}((x, u, p, t) -> x, [0.01;;]; nx = 1, ny = 1, innovation = (y, ŷ) -> [wrap(y, ŷ)])
+        k1 = KalmanFilter([1.0;;], zeros(1, 0), [1.0;;], zeros(1, 0), [1.0;;], [0.01;;], SimpleMvNormal([π - 0.01], [0.01;;]))
+        k2 = deepcopy(k1)
+        r1 = correct!(k1, umm, zeros(0), [-π + 0.01])
+        r2 = correct!(k2, WassersteinMeasurementModel(umm, 0.0), zeros(0), [-π + 0.01])
+        @test r1.e ≈ r2.e && k1.x ≈ k2.x
+        k3 = deepcopy(k1)
+        r3 = correct!(k3, WassersteinMeasurementModel(umm, 0.01), zeros(0), [-π + 0.01])
+        @test abs(r3.e[1]) < 0.1 # the custom innovation is used at positive radius as well
+        kn = KalmanFilter([1.0;;], zeros(1, 0), [1.0;;], zeros(1, 0), [1.0;;], [0.0;;])
+        @test correct!(kn, WassersteinMeasurementModel(LinearMeasurementModel([1.0;;], 0, [0.0;;]), 0.0), zeros(0), [1.0]).converged
+        # square-root filters are rejected before modification
+        skf = SqKalmanFilter(A, zeros(2, 0), C, zeros(1, 0), Q, R)
+        x0 = copy(skf.x)
+        @test_throws ArgumentError correct!(skf, WassersteinMeasurementModel(lin, 0.1), u[1], y[1])
+        @test_throws ArgumentError correct!(skf, KLMeasurementModel(lin, 0.1), u[1], y[1])
+        @test skf.x == x0
+        # the applied gain is returned
+        kg = deepcopy(kf); reset!(kg)
+        x0 = copy(kg.x)
+        rg = correct!(kg, WassersteinMeasurementModel(lin, 0.5; nominal_gain = true), u[1], y[1])
+        @test kg.x ≈ x0 + rg.K * rg.e
+        @test_throws ArgumentError WassersteinMeasurementModel(lin, 0.5; nominal_gain = true, propagate_worst_case = false)
+        @test_throws ArgumentError WassersteinMeasurementModel(lin, 0.5; tol = -1.0)
+        @test_throws ArgumentError worst_case_mse(zeros(2, 1), Matrix(1.0I, 3, 3), 2, -0.1)
+        # a failed KL correction leaves the covariance unchanged
+        kk = deepcopy(kf); reset!(kk)
+        P0 = copy(kk.R)
+        @test_throws Exception correct!(kk, KLMeasurementModel(lin, 0.1), u[1], y[1], kk.p, 0.0; R2 = [-10.0;;])
+        @test kk.R == P0
+        # properties of the inner model are forwarded
+        @test WassersteinMeasurementModel(lin, 0.1).C == C
     end
 end

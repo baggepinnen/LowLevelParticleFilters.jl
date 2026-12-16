@@ -3,11 +3,11 @@
 The measurement models [`WassersteinMeasurementModel`](@ref) and [`KLMeasurementModel`](@ref) modify the correction of another measurement model such that the filter becomes less sensitive to errors in the dynamics and noise models. Both act on the joint Gaussian approximation of the predicted state and the measurement that the inner model provides (see [`LowLevelParticleFilters.output_moments`](@ref)):
 
 - [`WassersteinMeasurementModel`](@ref) computes the minimax estimator over all joint distributions within type-2 Wasserstein distance ``ρ`` of the nominal one (Shafieezadeh-Abadeh, Nguyen, Kuhn and Mohajerin Esfahani, "Wasserstein Distributionally Robust Kalman Filtering", NeurIPS 2018). The least favorable distribution is Gaussian with a covariance ``S^*`` that is computed by the Frank–Wolfe method in [`LowLevelParticleFilters.wasserstein_worst_case`](@ref), and the correction is the Kalman update computed with ``S^*``.
-- [`KLMeasurementModel`](@ref) inflates the predicted covariance to ``(P^{-1} - θI)^{-1}``, where ``θ`` is chosen such that the relative entropy of the perturbation equals ``c``, and then applies the correction of the inner model. In a filter, this is the robust filter of Levy and Nikoukhah ("Robust state space filtering under incremental model perturbations subject to a relative entropy tolerance", IEEE TAC 2013).
+- [`KLMeasurementModel`](@ref) inflates the predicted covariance to ``(P^{-1} - θI)^{-1}``, where ``θ`` is chosen such that the relative entropy of the perturbation equals ``c``, and then applies the correction of the inner model. In a filter with a linear model and independent dynamics and measurement noise, this is the robust filter of Levy and Nikoukhah ("Robust state space filtering under incremental model perturbations subject to a relative entropy tolerance", IEEE TAC 2013), except that the initial covariance is inflated as well; with EKF or UKF inner models, it is the corresponding approximation.
 
 Over many time steps, both act mainly as an inflation of the propagated covariance, whose magnitude is set by the radius and whose shape is determined by the worst-case problem. They do not reject outliers: the estimators are affine in the measurement. For outliers, see [Missing data and outliers](@ref).
 
-The radius has no physical interpretation from which it could be computed; it is a tuning parameter, which is selected, e.g., by minimizing the estimation error on simulated data that represent the expected model errors. With a correct model, a positive radius increases the estimation error.
+The Wasserstein radius bounds the root-mean-square displacement of the joint distribution of state and measurement in the chosen coordinates, so its value depends on the scaling of the variables. In practice, it is a tuning parameter, which is selected, e.g., by minimizing the estimation error on simulated data that represent the expected model errors. In the example below, the robust filters are worse than the Kalman filter when the model is correct.
 
 ## Example: uncertain dynamics
 
@@ -60,7 +60,11 @@ plot!(solk.t, reduce(hcat, x)'; sp = [1 2], c = :black, label = ["x1 true" "x2 t
 
 ## Computational cost
 
-A correction with [`WassersteinMeasurementModel`](@ref) solves a convex program by the Frank–Wolfe method. Each iteration requires an eigendecomposition of a matrix of size `nx + ny` and a line search, and the number of iterations grows with the radius (typically 2 to 25). The iteration counts of all corrections are collected in `model.stats`. A correction with [`KLMeasurementModel`](@ref) requires one eigendecomposition of the predicted covariance and a scalar root search.
+A correction with [`WassersteinMeasurementModel`](@ref) solves a convex program by the Frank–Wolfe method. Each iteration requires an eigendecomposition of a matrix of size `nx + ny` and a line search by bisection, and the number of iterations grows with the radius (typically 2 to 30). For `nx = 32` and `ny = 16`, a correction takes 2 to 8 ms on one core of a current processor, 200 to 800 times the time of a Kalman correction. The iteration counts of all corrections are collected in `model.stats`; a correction whose worst-case problem did not converge emits a warning. A correction with [`KLMeasurementModel`](@ref) requires one eigendecomposition of the predicted covariance and a scalar root search.
+
+## Limitations
+
+The robust models require a filter that stores the covariance of its estimate ([`KalmanFilter`](@ref), [`ExtendedKalmanFilter`](@ref), [`UnscentedKalmanFilter`](@ref), [`IteratedExtendedKalmanFilter`](@ref)). The smoothers of the package do not account for the robust correction, automatic differentiation with respect to the radius does not give correct derivatives, and a cross-covariance between the dynamics and measurement noise is not supported.
 
 ## Variants for analysis
 

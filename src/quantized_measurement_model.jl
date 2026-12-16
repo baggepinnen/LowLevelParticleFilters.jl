@@ -144,7 +144,11 @@ models that modify the correction of another model, such as [`QuantizedMeasureme
 [`WassersteinMeasurementModel`](@ref) and [`KLMeasurementModel`](@ref). A custom model `M` with an
 inner model `inner` implements `correct!(kf::AbstractKalmanFilter, model::M, u, y, p, t; R2)` by
 calling `output_moments(kf, model.inner, u, p, t, R2)`, updating `kf.x` and `kf.R`, and returning
-a named tuple `(; ll, e, S, Sᵪ, K)`.
+a named tuple `(; ll, e, S, Sᵪ, K)`. This requires a filter that stores the covariance of its
+estimate in `kf.R`, i.e., not a square-root or ensemble filter.
+
+A cross-covariance `R12` between the dynamics and measurement noise of `model` is not included in
+the moments.
 """
 function output_moments(kf, model::LinearMeasurementModel, u, p, t, R2)
     (; x, R) = kf
