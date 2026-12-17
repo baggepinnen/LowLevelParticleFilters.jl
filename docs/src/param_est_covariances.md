@@ -242,7 +242,7 @@ The forgetting factor can be specified by a time constant ``τ``,
 ```
 where ``T_s`` is the sample interval. Over a time interval of length ``kT_s``, the factors accumulate to ``α^k = e^{kT_s/τ}``, which depends on the length of the interval and not on the sample interval. ``τ = ∞`` corresponds to ``α = 1``.
 
-For a linear time-invariant model whose filter reaches a stationary posterior covariance ``P``, the prediction with forgetting factor ``α`` equals the prediction with ``α = 1`` and the dynamics noise covariance ``R_1 + (α-1) A P A^T``. ``P`` is thus also a stationary posterior covariance of the filter with ``α = 1`` and this dynamics noise covariance, with the same gain. The forgetting factor thus has one parameter, in contrast to the ``n_x(n_x+1)/2`` parameters of a full ``R_1``, and when the covariance of the estimate changes within the data, the added covariance changes with it, which a constant ``R_1`` does not.
+For a linear time-invariant model whose filter reaches a stationary posterior covariance ``R_∞ = \lim_{t→∞} R(t|t)``, the prediction with forgetting factor ``α`` equals the prediction with ``α = 1`` and the dynamics noise covariance ``R_1 + (α-1) A R_∞ A^T``. ``R_∞`` is thus also a stationary posterior covariance of the filter with ``α = 1`` and this dynamics noise covariance, with the same gain. The forgetting factor thus has one parameter, in contrast to the ``n_x(n_x+1)/2`` parameters of a full ``R_1``, and when the covariance of the estimate changes within the data, the added covariance changes with it, which a constant ``R_1`` does not.
 
 ### Selection by maximum likelihood
 
