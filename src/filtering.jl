@@ -23,17 +23,17 @@ end
         "evaluated at non-integer time points (e.g. for `Ts != 1`)."))
     @view A[:,:, Int(t)+1]
 end
-@inline get_mat(A::Function,x,u,p,t) = A(x,u,p,t)
+@inline get_mat(A,x,u,p,t) = A(x,u,p,t) # functions and other callable objects
 
 """
     get_mat(A::Union{AbstractMatrix, Number},x,u,p,t) = A
     get_mat(A::AbstractArray{<:Any, 3},x,u,p,t) = A[:,:,t+1]
-    get_mat(A::Function,x,u,p,t) = A(x,u,p,t)
+    get_mat(A,x,u,p,t) = A(x,u,p,t)
 
 This is a helper function that makes it possible to supply any of
 - A matrix
 - A "time varying" matrix where time is in the last dimension (the array will be indexed at `t+1` since `t` starts at 0). This form requires the sampling time `Ts == 1`; for non-unit `Ts`, use the function form below since the integer step index is otherwise ambiguous.
-- A function of `x,u,p,t` that returns the matrix
+- A function of `x,u,p,t` that returns the matrix, or any other callable object with this signature
 
 This is useful to implement things like
 - Time varying dynamics

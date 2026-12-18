@@ -15,7 +15,7 @@ A nonlinear state estimator propagating uncertainty using linearization.
 
 The constructor to the extended Kalman filter takes dynamics and measurement functions, and either covariance matrices, or a [`KalmanFilter`](@ref). If the former constructor is used, the number of inputs to the system dynamics, `nu`, must be explicitly provided with a keyword argument.
 
-By default, the filter will internally linearize the dynamics using ForwardDiff. User provided Jacobian functions can be provided as keyword arguments `Ajac` and `Cjac`. These functions should have the signature `(x,u,p,t)::AbstractMatrix` where `x` is the state, `u` is the input, `p` is the parameters, and `t` is the time.
+By default, the filter will internally linearize the dynamics using ForwardDiff. User provided Jacobian functions can be provided as keyword arguments `Ajac` and `Cjac`. These functions should have the signature `(x,u,p,t)::AbstractMatrix` where `x` is the state, `u` is the input, `p` is the parameters, and `t` is the time. A constant Jacobian, e.g., of linear dynamics, may be given as a matrix instead of a function.
 
 The dynamics and measurement function are on the following form
 ```
@@ -135,7 +135,7 @@ end
 
 function predict!(kf::AbstractExtendedKalmanFilter{IPD}, u, p = parameters(kf), t::Real = index(kf)*kf.Ts; R1 = get_mat(kf.R1, kf.x, u, p, t), α = kf.α) where IPD
     (; x, R) = kf
-    A = kf.Ajac(x, u, p, t)
+    A = get_mat(kf.Ajac, x, u, p, t)
     if IPD
         xp = similar(x)
         kf.dynamics(xp, x, u, p, t)
@@ -159,7 +159,7 @@ end
 function correct!(kf::AbstractKalmanFilter, measurement_model::EKFMeasurementModel{IPM}, u, y, p = parameters(kf), t::Real = index(kf); R2 = get_mat(measurement_model.R2, kf.x, u, p, t), R12 = measurement_model.R12 === nothing ? nothing : get_mat(measurement_model.R12, kf.x, u, p, t)) where IPM
     (; x,R) = kf
     (; measurement, Cjac) = measurement_model
-    C = Cjac(x, u, p, t)
+    C = get_mat(Cjac, x, u, p, t)
     if IPM
         e = zeros(promote_type(eltype(x), eltype(y), eltype(R)), length(y))
         measurement(e, x, u, p, t)
@@ -200,7 +200,7 @@ function smooth(sol, kf::AbstractExtendedKalmanFilter, u::AbstractVector=sol.u, 
     Rlag = lag_one ? similar(RT, T-1) : nothing
     for t = T-1:-1:1
         # A_t propagates step t -> t+1 and must be evaluated at the same point as in the forward pass
-        A = kf.Ajac(xt[t], u[t], p, (t-1)*kf.Ts)
+        A = get_mat(kf.Ajac, xt[t], u[t], p, (t-1)*kf.Ts)
         C     = Rt[t]*A'/cholesky(Symmetric(R[t+1]))
         lag_one && (Rlag[t] = C * RT[t+1])
         Ce = C*(xT[t+1] .- x[t+1])

@@ -21,7 +21,7 @@ end
 """
     CompositeMeasurementModel(model1, model2, ...)
 
-A composite measurement model that combines multiple measurement models. This model acts as all component models concatenated. The component models correct the state sequentially, in the order in which they are given. The named tuple returned from [`correct!`](@ref) contains
+A composite measurement model that combines multiple measurement models of the same measurement. Every component model receives the full measurement vector `y` and corrects the state with it, sequentially, in the order in which the models are given; the composite model thus acts as all component models applied one after the other, and the outputs it predicts are the outputs of the component models concatenated (`ny` is the sum of their output dimensions). To correct with sensors whose measurements are separate parts of a measurement vector, call [`correct!`](@ref) once per sensor with its own measurement model and its part of the measurement, see [Sensor fusion: Using several different measurement models](@ref). The named tuple returned from [`correct!`](@ref) contains
 - `ll`: The sum of the log-likelihood of all component models
 - `e`: The concatenated innovation vector
 - `S`: A tuple of the innovation covariance matrices of the component models
@@ -275,7 +275,7 @@ A measurement model for the Extended Kalman Filter.
 - `measurement`: The measurement function `y = h(x, u, p, t)`
 - `R2`: The measurement noise covariance matrix
 - `ny`: The number of measurement variables
-- `Cjac`: The Jacobian of the measurement function `Cjac(x, u, p, t)`. If none is provided, ForwardDiff will be used.
+- `Cjac`: The Jacobian of the measurement function `Cjac(x, u, p, t)`, or a matrix if the Jacobian is constant. If none is provided, ForwardDiff will be used.
 - `R12`: Cross-covariance between dynamics noise at step `k` and measurement noise at step `k+1`. See Simon, D.: "Optimal state estimation: Kalman, H Infinity, and nonlinear approaches" sec. 7.1
 """
 EKFMeasurementModel{IPM}(
@@ -426,7 +426,7 @@ A measurement model for the Iterated Extended Kalman Filter.
 - `measurement`: The measurement function `y = h(x, u, p, t)`
 - `R2`: The measurement noise covariance matrix
 - `ny`: The number of measurement variables
-- `Cjac`: The Jacobian of the measurement function `Cjac(x, u, p, t)`. If none is provided, ForwardDiff will be used.
+- `Cjac`: The Jacobian of the measurement function `Cjac(x, u, p, t)`, or a matrix if the Jacobian is constant. If none is provided, ForwardDiff will be used.
 - `R12`: Cross-covariance between dynamics noise at step `k` and measurement noise at step `k+1`. See Simon, D.: "Optimal state estimation: Kalman, H Infinity, and nonlinear approaches" sec. 7.1
 - `step`: The step size in the Gauss-Newton method. Should be Float64 between 0 and 1.
 - `maxiters`: The maximum number of iterations of the Gauss-Newton method inside the IEKF

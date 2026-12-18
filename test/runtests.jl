@@ -777,6 +777,11 @@ end
     include("test_quantized.jl")
 end
 
+@testset "constant Jacobians" begin
+    @info "Testing constant Jacobians"
+    include("test_constant_jacobians.jl")
+end
+
 @testset "multistep" begin
     @info "Testing multistep"
     include("test_multistep.jl")

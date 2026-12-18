@@ -6,8 +6,9 @@ The covariance matrices ``R_1`` of the dynamics noise and ``R_2`` of the measure
 - the number of covariance parameters that can be determined from data,
 - estimation of a physically structured parameterization of the covariance matrices using a custom cost function,
 - estimation when the noise enters through a noise input of the dynamics,
-- MAP estimation for short data sets, and
-- validation of the tuned filter.
+- MAP estimation for short data sets,
+- validation of the tuned filter, and
+- the forgetting factor for model errors of unknown structure.
 
 ## Model and data
 
@@ -226,6 +227,109 @@ sampleplot(res_diag.filter, u[1:Tsim], 10; plotx = false, label = "")
 plot!(range(0, step = Ts, length = Tsim), reduce(vcat, y[1:Tsim]), c = :black, lw = 2, label = "Measured")
 DisplayAs.PNG(Plots.current()) # hide
 ```
+
+## Model errors and the forgetting factor
+
+The covariance matrices estimated above describe the noise of a model whose structure is correct. An inaccurate model, e.g., one with an uncertain parameter of the dynamics, can cause the propagated covariance of the estimate to be too small. If the structure of the model error is known, it can be included in the model, e.g., as an additional state variable or as a structured ``R_1`` as described above. Otherwise, the forgetting factor ``α ≥ 1`` is an alternative that is determined by a single parameter. It is available in [`KalmanFilter`](@ref), [`SqKalmanFilter`](@ref), [`ExtendedKalmanFilter`](@ref), [`SqExtendedKalmanFilter`](@ref), [`IteratedExtendedKalmanFilter`](@ref) and [`UIKalmanFilter`](@ref). The prediction of the covariance of a [`KalmanFilter`](@ref) with forgetting factor ``α`` is
+```math
+R(t+1|t) = α A R(t|t) A^T + R_1.
+```
+Compared with ``α = 1``, the covariance ``(α - 1) A R(t|t) A^T`` is added, which is proportional to the propagated covariance of the estimate and thus changes with it, e.g., during an initial transient or after a period of missing measurements. The value of ``α`` is constant during filtering and does not depend on the prediction errors. (The parameter `α` of the sigma-point weights of an [`UnscentedKalmanFilter`](@ref) is unrelated.)
+
+The forgetting factor can be specified by a time constant ``τ``,
+```math
+α = e^{T_s/τ},
+```
+where ``T_s`` is the sample interval. Over a time interval of length ``kT_s``, the factors accumulate to ``α^k = e^{kT_s/τ}``, which depends on the length of the interval and not on the sample interval. ``τ = ∞`` corresponds to ``α = 1``.
+
+For a linear time-invariant model whose filter reaches a stationary posterior covariance ``R_∞ = \lim_{t→∞} R(t|t)``, the prediction with forgetting factor ``α`` equals the prediction with ``α = 1`` and the dynamics noise covariance ``R_1 + (α-1) A R_∞ A^T``. ``R_∞`` is thus also a stationary posterior covariance of the filter with ``α = 1`` and this dynamics noise covariance, with the same gain. The forgetting factor thus has one parameter, in contrast to the ``n_x(n_x+1)/2`` parameters of a full ``R_1``, and when the covariance of the estimate changes within the data, the added covariance changes with it, which a constant ``R_1`` does not.
+
+### Selection by maximum likelihood
+
+We consider a state variable ``z`` with first-order dynamics and a sensor bias ``β`` that the model treats as a random walk with the very small increment variance ``10^{-8}``. The first sensor measures ``z + β``, and a second, less accurate sensor measures ``z``. In the simulated data, the bias changes abruptly at a random time:
+```@example forgetting
+using LowLevelParticleFilters, LinearAlgebra, Random, Statistics
+using LowLevelParticleFilters: SimpleMvNormal
+A = [0.95 0; 0 1]
+C = [1.0 1; 1 0]
+R1 = [1.0 0; 0 1e-8]
+R2 = [1.0 0; 0 4]
+d0 = SimpleMvNormal(zeros(2), Matrix(1.0I, 2, 2))
+Ts = 1
+T = 400
+u = [zeros(0) for _ in 1:T]
+
+function simulate_bias_jump(rng)
+    tj = rand(rng, 100:300)                         # Time of the jump
+    Δβ = rand(rng, (-1, 1)) * (1 + 2rand(rng))      # Size of the jump
+    x = randn(rng, 2)
+    X, Y = Vector{Float64}[], Vector{Float64}[]
+    for t in 1:T
+        push!(X, x)
+        push!(Y, C*x + sqrt.(diag(R2)) .* randn(rng, 2))
+        x = A*x + sqrt.(diag(R1)) .* randn(rng, 2)
+        t == tj && (x = x + [0, Δβ])
+    end
+    X, Y
+end
+rng = MersenneTwister(0)
+train = [simulate_bias_jump(rng) for _ in 1:50]
+test = [simulate_bias_jump(rng) for _ in 1:200]
+nothing # hide
+```
+We evaluate the log-likelihood of the training data, which requires the measurements only, for a range of time constants. For comparison, we also compute the mean squared error of the state estimate, which requires the true state and is thus available for simulated data only:
+```@example forgetting
+kf(τ) = KalmanFilter(A, zeros(2, 0), C, zeros(2, 0), R1, R2, d0; Ts, α = exp(Ts/τ))
+mse(f, data) = mean(data) do (x, y)
+    sol = forward_trajectory(f, u, y)
+    mean(sum(abs2, sol.xt[t] - x[t]) for t in 50:T) # Initial transient excluded
+end
+τs = [Inf, 1000, 300, 100, 50, 30, 20, 10, 3]
+ll_train = [sum(loglik(kf(τ), u, y) for (_, y) in train) for τ in τs]
+mse_train = [mse(kf(τ), train) for τ in τs]
+[τs ll_train mse_train]
+```
+The time constant that maximizes the likelihood, the one that minimizes the estimation error on the training data, and the estimation errors on the test data are
+```@example forgetting
+using Plots
+τ̂ = τs[argmax(ll_train)]
+(; τ̂, τ_mse = τs[argmin(mse_train)], test_nominal = mse(kf(Inf), test), test_selected = mse(kf(τ̂), test))
+plot(τs, [ll_train mse_train], layout=(2,1), xscale=:log10, lab=["ll" "MSE"], xguide="\\tau"); vline!(r.τ̂ *ones(1,2), l=(:black, :dash), primary=false)
+```
+
+### Weakly observable state components
+
+A criterion that is computed from the measurements does not account for estimation errors that do not affect the measurements. The following model has an uncertain coefficient ``δ`` of the dynamics:
+```math
+x^+ = \begin{bmatrix} 0.9802 & 0.0196 + 0.099δ \\ 0 & 0.9802 \end{bmatrix} x + w, \quad y = \begin{bmatrix} 1 & -1 \end{bmatrix} x + v
+```
+The filter uses the nominal model ``δ = 0``, while each simulated trajectory has a constant ``δ`` drawn uniformly from ``[-1, 1]``. The direction ``[1, 1]`` of the state does not affect the measurement directly, and affects the next measurement only through the off-diagonal entry of the dynamics matrix, which is reflected in a small singular value of the observability matrix:
+```@example forgetting
+Aδ(δ) = [0.9802 0.0196+0.099δ; 0 0.9802]
+Cs = [1.0 -1.0]
+R1s = [1.9608 0.0195; 0.0195 1.9605]
+R2s = fill(1.0, 1, 1)
+us = [zeros(0) for _ in 1:300]
+kfs(τ; δ = 0.0) = KalmanFilter(Aδ(δ), zeros(2, 0), Cs, zeros(1, 0), R1s, R2s, d0; α = exp(1/τ))
+svdvals([Cs; Cs*Aδ(0.0)])
+```
+```@example forgetting
+Random.seed!(0)
+train_s = [simulate(kfs(Inf; δ = 2rand() - 1), us) for _ in 1:50]
+mse_s(f, data) = mean(data) do (x, _, y)
+    sol = forward_trajectory(f, us, y)
+    mean(sum(abs2, sol.xt[t] - x[t]) for t in 50:300)
+end
+ll_s = [sum(loglik(kfs(τ), us, y) for (_, _, y) in train_s) for τ in τs]
+mse_train_s = [mse_s(kfs(τ), train_s) for τ in τs]
+plot(τs, [ll_s mse_train_s], layout=(2,1), xscale=:log10, lab=["ll" "MSE"], xguide="\\tau")
+```
+For the nominal filter, almost the entire estimation error is in the direction ``[1, 1]``:
+```@example forgetting
+e_s = [sol.xt[t] - x[t] for (x, _, y) in train_s for sol in (forward_trajectory(kfs(Inf), us, y),) for t in 50:300]
+(along_11 = mean(dot(e, [1, 1]/√2)^2 for e in e_s), total = mean(sum(abs2, e) for e in e_s))
+```
+In this example, the time constant that maximizes the likelihood results in a larger estimation error than the nominal filter. When the state components of interest are weakly observable, a criterion computed from the measurements can thus favor a forgetting factor that results in a poor state estimate. The forgetting factor can then be selected using the estimation error, either on simulated trajectories that represent the expected model errors or on data with independent reference measurements of the state.
 
 ## Practical guidelines
 

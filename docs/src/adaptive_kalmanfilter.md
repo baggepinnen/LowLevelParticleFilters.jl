@@ -142,12 +142,48 @@ plot([es σs σwts], lab=["Prediction error" "Z-score" "\$σ_{wt}\$ multiplier"]
 ```
 This time, the prediction errors look more like white noise centered around zero after the initial transient caused by the transition.
 
+## Tuning the adaptive filter
+
+The adaptive filter above has four parameters: the default dynamics noise intensity ``σ_w``, the threshold of the Z-score, the multiplier that is applied when the threshold is exceeded, and the factor by which the multiplier decreases. Like the covariance matrices of a Kalman filter, these parameters can be selected by maximizing the log-likelihood of the measurements, see [Estimating noise covariances](@ref). We collect the filter in a function of the parameters, in which the multiplier is a local variable of the callback instead of a global variable:
+```@example ADAPTIVE_KALMAN
+function adaptive_filter(y; σw, threshold, multiplier, decay)
+    R1 = σw*[Ts^3/3 Ts^2/2; Ts^2/2 Ts]
+    kf = KalmanFilter(A, B, C, D, R1, R2)
+    σwt = 1.0
+    function pre_predict_cb(kf, u, y, p, t, ll, e, S, Sᵪ)
+        σ = √(e'*(Sᵪ\e)) # Z-score
+        σwt = σ > threshold ? multiplier : max(decay*σwt, 1.0)
+        σwt*kf.R1
+    end
+    forward_trajectory(kf, u, y; pre_predict_cb)
+end
+nothing # hide
+```
+We evaluate the log-likelihood `sol.ll` for all combinations of a few values of each parameter, and select the combination with the largest log-likelihood:
+```@example ADAPTIVE_KALMAN
+grid = [(; σw, threshold, multiplier, decay) for σw in (1e-6, 1e-5, 1e-4), threshold in (2.0, 2.5, 3.0, 3.5),
+        multiplier in (1e3, 1e5, 1e7), decay in (0.1, 0.3, 0.5, 0.9)]
+lls = [adaptive_filter(y; θ...).ll for θ in grid]
+θ̂ = grid[argmax(lls)]
+```
+The selection uses the measurements only. Since the data is simulated, we can compare the mean squared error of the position estimate with that of the parameters used above:
+```@example ADAPTIVE_KALMAN
+sol_tuned = adaptive_filter(y; θ̂...)
+sol_above = adaptive_filter(y; σw = 1e-5, threshold = 3.0, multiplier = 1000.0, decay = 0.9)
+position_mse(sol) = sum(abs2, [sol.xt[t][1] - x[t] for t in 1:T]) / T
+(; above = position_mse(sol_above), tuned = position_mse(sol_tuned), ll_above = sol_above.ll, ll_tuned = sol_tuned.ll)
+```
+```@example ADAPTIVE_KALMAN
+Yh_tuned = reduce(hcat, measure.(sol_tuned.xt, sol_tuned.u, nothing, nothing))
+plot([Y Yh' Yh_tuned'], lab=["Measurement" "Adaptive estimate" "Adaptive estimate, tuned"])
+```
+
 ## Summary
 This tutorial demonstrated simple Kalman filtering for a double integrator without control inputs. We saw how the filtering estimate could be improved by playing around with the covariance matrices of the estimator, helping it catch up to fast changes in the behavior of the system without sacrificing steady-state noise properties.
 
 In this case, we handled the modification of ``R_1`` outside of the filter, implementing our own filtering loop. Some applications get away with instead providing time-varying matrices in the form of a 3-dimension array, where the third dimension corresponds to time, or instead of providing a matrix, providing a function ``R_1(x, u, p, t)`` allows the matrix to be a function of state, input, parameters and time. These options apply to all matrices in the filter, including the dynamics matrices, ``A,B,C,D``.
 
-Lastly, we mention the ability of the [`KalmanFilter`](@ref) to act like a recursive least-squares estimator, by setting the "forgetting factor ``α>1`` when creating the [`KalmanFilter`](@ref). ``α>1`` will cause the filter will exhibit exponential forgetting similar to an RLS estimator, in addition to the covariance inflation due to R1. It is thus possible to get a RLS-like algorithm by setting ``R_1 = 0, R_2 = 1/α`` and ``α > 1``.
+Lastly, we mention the ability of the [`KalmanFilter`](@ref) to act like a recursive least-squares estimator, by setting the "forgetting factor ``α>1`` when creating the [`KalmanFilter`](@ref). ``α>1`` will cause the filter will exhibit exponential forgetting similar to an RLS estimator, in addition to the covariance inflation due to R1. It is thus possible to get a RLS-like algorithm by setting ``R_1 = 0, R_2 = 1/α`` and ``α > 1``. The forgetting factor is constant during filtering and does not depend on the prediction errors; see [Model errors and the forgetting factor](@ref) for its use with model errors.
 
 ## Disturbance modeling and noise tuning
 See [this notebook](https://juliahub.com/pluto/editor.html?id=ad9ecbf9-bf83-45e7-bbe8-d2e5194f2240) for a blog post about disturbance modeling and noise tuning using LowLevelParticleFilter.jl

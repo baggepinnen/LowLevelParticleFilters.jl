@@ -6,7 +6,7 @@ A nonlinear state estimator propagating uncertainty using linearization. Returns
 
 The constructor to the iterated version of extended Kalman filter takes dynamics and measurement functions, and either covariance matrices, or a [`KalmanFilter`](@ref). If the former constructor is used, the number of inputs to the system dynamics, `nu`, must be explicitly provided with a keyword argument.
 
-By default, the filter will internally linearize the dynamics using ForwardDiff. User provided Jacobian functions can be provided as keyword arguments `Ajac` and `Cjac`. These functions should have the signature `(x,u,p,t)::AbstractMatrix` where `x` is the state, `u` is the input, `p` is the parameters, and `t` is the time.
+By default, the filter will internally linearize the dynamics using ForwardDiff. User provided Jacobian functions can be provided as keyword arguments `Ajac` and `Cjac`. These functions should have the signature `(x,u,p,t)::AbstractMatrix` where `x` is the state, `u` is the input, `p` is the parameters, and `t` is the time. A constant Jacobian, e.g., of linear dynamics, may be given as a matrix instead of a function.
 
 The dynamics and measurement function are of the following form
 ```
@@ -78,7 +78,7 @@ function correct!(kf::AbstractKalmanFilter,  measurement_model::IEKFMeasurementM
     i = 1
     while true
         prev = xi
-        C = Cjac(xi, u, p, t)
+        C = get_mat(Cjac, xi, u, p, t)
         if i > 1
             # We already evaluated e above
             if IPM
