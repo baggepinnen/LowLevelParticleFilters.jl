@@ -291,8 +291,10 @@ mse_train = [mse(kf(τ), train) for τ in τs]
 ```
 The time constant that maximizes the likelihood, the one that minimizes the estimation error on the training data, and the estimation errors on the test data are
 ```@example forgetting
+using Plots
 τ̂ = τs[argmax(ll_train)]
 (; τ̂, τ_mse = τs[argmin(mse_train)], test_nominal = mse(kf(Inf), test), test_selected = mse(kf(τ̂), test))
+plot(τs, [ll_train mse_train], layout=(2,1), xscale=:log10, lab=["ll" "MSE"], xguide="\\tau"); vline!(r.τ̂ *ones(1,2), l=(:black, :dash), primary=false)
 ```
 
 ### Weakly observable state components
@@ -320,7 +322,7 @@ mse_s(f, data) = mean(data) do (x, _, y)
 end
 ll_s = [sum(loglik(kfs(τ), us, y) for (_, _, y) in train_s) for τ in τs]
 mse_train_s = [mse_s(kfs(τ), train_s) for τ in τs]
-[τs ll_s mse_train_s]
+plot(τs, [ll_s mse_train_s], layout=(2,1), xscale=:log10, lab=["ll" "MSE"], xguide="\\tau")
 ```
 For the nominal filter, almost the entire estimation error is in the direction ``[1, 1]``:
 ```@example forgetting
