@@ -295,7 +295,7 @@ The time constant that maximizes the likelihood, the one that minimizes the esti
 using Plots
 τ̂ = τs[argmax(ll_train)]
 (; τ̂, τ_mse = τs[argmin(mse_train)], test_nominal = mse(kf(Inf), test), test_selected = mse(kf(τ̂), test))
-plot(τs, [ll_train mse_train], layout=(2,1), xscale=:log10, lab=["ll" "MSE"], xguide="\\tau"); vline!(r.τ̂ *ones(1,2), l=(:black, :dash), primary=false)
+plot(τs, [ll_train mse_train], layout=(2,1), xscale=:log10, lab=["ll" "MSE"], xguide="\\tau"); vline!(τ̂ *ones(1,2), l=(:black, :dash), primary=false)
 ```
 
 ### Weakly observable state components
