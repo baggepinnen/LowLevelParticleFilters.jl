@@ -304,8 +304,8 @@ end
 
 
 """
-    UnscentedKalmanFilter(dynamics, measurement, R1, R2, d0=MvNormal(Matrix(R1)); p = NullParameters(), ny, nu, weight_params)
-    UnscentedKalmanFilter{IPD,IPM,AUGD,AUGM}(dynamics, measurement_model::AbstractMeasurementModel, R1, d0=SimpleMvNormal(R1); p=NullParameters(), nu, weight_params)
+    UnscentedKalmanFilter(dynamics, measurement, R1, R2, d0=MvNormal(Matrix(R1)); p = NullParameters(), ny, nu, weight_params, names)
+    UnscentedKalmanFilter{IPD,IPM,AUGD,AUGM}(dynamics, measurement_model::AbstractMeasurementModel, R1, d0=SimpleMvNormal(R1); p=NullParameters(), nu, weight_params, names)
 
 A nonlinear state estimator propagating uncertainty using the unscented transform.
 
@@ -328,6 +328,8 @@ Rfun(x, u, p, t) -> R
 For maximum performance, provide statically sized matrices from StaticArrays.jl
 
 `ny, nu` indicate the number of outputs and inputs.
+
+The keyword argument `names` accepts a [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering and smoothing solutions.
 
 # Custom type of `u`
 The input `u` may be of any type, e.g., a named tuple or a custom struct.
@@ -1064,6 +1066,9 @@ sees the decomposed `(x, z)`.
   `constraint_solver = LowLevelParticleFilters.scimlbase_solver(SimpleNewtonRaphson(); reltol = 1e-10)`,
   available once `SciMLBase` (or e.g. `SimpleNonlinearSolve`) is loaded.
   Otherwise write your own — the contract is just `(f, z0) -> z`.
+
+# Optional keyword arguments
+- `names`: a [`SignalNames`](@ref) object that specifies the names of the differential state, input and output signals, used as labels when plotting filtering and smoothing solutions.
 
 See [`DAEUnscentedKalmanFilter`](@ref) for the algorithm, type-parameter
 semantics, and field meanings.

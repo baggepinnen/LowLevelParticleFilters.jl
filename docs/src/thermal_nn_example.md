@@ -240,6 +240,7 @@ end
 nx = 2  # State: [temperature, cloud_cover]
 nu = 1  # Input: heater power
 ny = data.ny  # Output dimension depends on whether cloud cover is measured
+names = SignalNames(x = ["T_room", "cloud_cover"], u = ["P_heater"], y = data.measure_cloud_cover ? ["T_room", "cloud_cover"] : ["T_room"], name = "UKF") # Signal names used as plot labels
 nothing # hide
 ```
 
@@ -319,7 +320,7 @@ kf_final = UnscentedKalmanFilter(
     R1,
     SimpleMvNormal(x0, R1);
     p = params_opt,
-    ny, nu, Ts
+    ny, nu, Ts, names
 )
 
 sol = forward_trajectory(kf_final, data.u, data.y)
@@ -525,7 +526,8 @@ kf_sigmoid = UnscentedKalmanFilter(
     R2,
     SimpleMvNormal(x0_sigmoid, R1);
     p = params_sigmoid,
-    ny, nu, Ts
+    ny, nu, Ts,
+    names = SignalNames(x = ["T_room", "logit_cloud_cover"], u = names.u, y = names.y, name = "Sigmoid"),
 )
 
 sol_sigmoid = forward_trajectory(kf_sigmoid, data.u, data.y)
@@ -592,7 +594,8 @@ kf_projection = UnscentedKalmanFilter(
     R1,
     SimpleMvNormal(x0, R1);
     p = params_projection,
-    ny, nu, Ts
+    ny, nu, Ts,
+    names = SignalNames(names, "Projection"),
 )
 
 post_predict_cb(kf, p, args...) = post_update_cb(kf, 0, 0, p, 0, 0)
@@ -652,7 +655,8 @@ kf_rejection = UnscentedKalmanFilter(
     SimpleMvNormal(x0, R1);
     p = params_rejection,
     ny, nu, Ts,
-    reject = reject_sigma_point
+    reject = reject_sigma_point,
+    names = SignalNames(names, "Rejection"),
 )
 
 sol_rejection = forward_trajectory(kf_rejection, data.u, data.y)
@@ -713,7 +717,8 @@ kf_tmm = UnscentedKalmanFilter(
     R1,
     SimpleMvNormal(x0, R1);
     p = params_tmm,
-    ny, nu, Ts
+    ny, nu, Ts,
+    names = SignalNames(names, "Truncated MM"),
 )
 
 post_predict_tmm(kf, p, args...) = post_update_tmm(kf, 0, 0, p, 0, 0)

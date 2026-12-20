@@ -39,7 +39,8 @@ C = SA[1.0 0]
 R1_true = double_integrator_covariance_smooth(Ts, σw^2)
 R2_true = SA[σe^2;;]
 d0 = SimpleMvNormal(SA[0.0, 0.0], SMatrix{2,2}(1.0I(2)))
-kf_true = KalmanFilter(A, B, C, 0, R1_true, R2_true, d0; Ts)
+names = SignalNames(x = ["position", "velocity"], u = ["force"], y = ["position"], name = "KF") # Signal names used as plot labels
+kf_true = KalmanFilter(A, B, C, 0, R1_true, R2_true, d0; Ts, names)
 
 T = 2000 # Number of samples
 levels = randn(T ÷ 20 + 1)
@@ -56,7 +57,7 @@ We construct a filter with diagonal covariance matrices, where the dynamics nois
 ```@example covest
 R1_0 = SMatrix{2,2}(Diagonal([1e-4, 1e-4]))
 R2_0 = SA[1.0;;]
-kf0 = KalmanFilter(A, B, C, 0, R1_0, R2_0, d0; Ts)
+kf0 = KalmanFilter(A, B, C, 0, R1_0, R2_0, d0; Ts, names)
 sol0 = forward_trajectory(kf0, u, y)
 validationplot(sol0)
 DisplayAs.PNG(Plots.current()) # hide
@@ -169,7 +170,7 @@ An alternative to specifying the structure of ``R_1`` is to let the noise enter 
 Bw = SA[Ts^2/2; Ts;;] # Input matrix of a piecewise-constant disturbance force
 dynamics_w(x, u, p, t, w) = A*x + B*u + Bw*w
 measurement(x, u, p, t) = C*x
-ukf0 = UnscentedKalmanFilter{false,false,true,false}(dynamics_w, measurement, SA[1.0;;], R2_0, d0; ny, nu, Ts)
+ukf0 = UnscentedKalmanFilter{false,false,true,false}(dynamics_w, measurement, SA[1.0;;], R2_0, d0; ny, nu, Ts, names = SignalNames(names, "UKF"))
 res_ukf = autotune_covariances(forward_trajectory(ukf0, u, y); show_trace = false)
 res_ukf.R1, res_ukf.R2, res_ukf.sol_opt.ll
 ```
@@ -188,7 +189,7 @@ We use the first 100 samples only, and a prior that is based on a rough initial 
 Tshort = 100
 R1_prior = SMatrix{2,2}(Diagonal(diag(double_integrator_covariance_smooth(Ts, 0.3^2))))
 R2_prior = SA[0.2^2;;]
-kf_prior = KalmanFilter(A, B, C, 0, R1_prior, R2_prior, d0; Ts)
+kf_prior = KalmanFilter(A, B, C, 0, R1_prior, R2_prior, d0; Ts, names)
 sol_short = forward_trajectory(kf_prior, u[1:Tshort], y[1:Tshort])
 res_ml_short = autotune_covariances(sol_short; show_trace = false)
 res_map_short = autotune_covariances(sol_short; show_trace = false, v_R1 = nx + 5, v_R2 = ny + 5)

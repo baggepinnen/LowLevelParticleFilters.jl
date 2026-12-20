@@ -61,7 +61,8 @@ d0 = SimpleMvNormal(x0, R0)
 σw_true = 0.008
 R1_true = SMatrix{nx,nx}(σw_true^2*I(nx))
 R2_true = SA[1.0e-4 0.6e-4; 0.6e-4 2.5e-4]
-ukf_true = UnscentedKalmanFilter(discrete_dynamics, measurement, R1_true, R2_true, d0; ny, nu, Ts, p=p_true)
+names = SignalNames(x = ["h1", "h2", "h3", "h4"], u = ["u1", "u2"], y = ["h1", "h2"], name = "UKF") # Signal names used as plot labels
+ukf_true = UnscentedKalmanFilter(discrete_dynamics, measurement, R1_true, R2_true, d0; ny, nu, Ts, p=p_true, names)
 x, u, y = simulate(ukf_true, u, p_true)
 
 plot(

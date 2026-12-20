@@ -102,10 +102,11 @@ R1 = SMatrix{nx,nx}(Diagonal([1e-4, 1e-4, 1e-2]))
 R2 = SMatrix{ny,ny}(Diagonal([σy^2]))
 x0 = SA[20.0, 12.0, 0.0]
 P0 = SMatrix{nx,nx}(Diagonal([0.1, 4.0, 1.0])) # The envelope temperature is not measured
+names = SignalNames(x = ["indoor temperature", "envelope temperature", "heat flow disturbance"], u = ["heater power", "ambient temperature"], y = ["indoor temperature"], name = "EKF") # Signal names used as plot labels
 
 function filter_from_parameters(θ, ρ = 1)
     T = eltype(θ)
-    ExtendedKalmanFilter(discrete_house, measurement, ρ*R1, R2, SimpleMvNormal(T.(x0), T.(P0)); nu, Ts, p = θ)
+    ExtendedKalmanFilter(discrete_house, measurement, ρ*R1, R2, SimpleMvNormal(T.(x0), T.(P0)); nu, Ts, p = θ, names)
 end
 θ0 = log.([2.0, 5.0, 1.0, 3.0]) # Initial guess of [Ci, Ce, Rie, Rea]
 h  = round(Int, 24/Ts)          # Prediction horizon corresponding to 24 hours

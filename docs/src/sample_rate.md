@@ -130,7 +130,8 @@ Ts    = 1
 sysd  = c2d(sysc, Ts)
 R1d   = c2d(sysc, R1c, Ts)
 _, R∞ = kalman_are(sysd, R1d, R2)
-kf    = KalmanFilter(sysd, R1d, R2) # A Kalman filter can be constructed from a discrete-time system statespace model
+names = SignalNames(x = ["position", "velocity"], u = ["force"], y = ["position"], name = "KF")
+kf    = KalmanFilter(sysd, R1d, R2; names) # A Kalman filter can be constructed from a discrete-time system statespace model
 for i = 1:1000 # Perform 1000 prediction and measurement updates to let the filter converge
     update!(kf, [0], [0])
 end

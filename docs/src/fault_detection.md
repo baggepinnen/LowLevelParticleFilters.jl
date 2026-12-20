@@ -141,7 +141,8 @@ nothing # hide
 R1 = 1e-4LowLevelParticleFilters.double_integrator_covariance(1) |> SMatrix{2,2}
 R2 = SA[0.1^2;;]
 d0 = LowLevelParticleFilters.SimpleMvNormal(SA[y[1], 0], SA[100.0 0; 0 0.1])
-kf = KalmanFilter(A,B,C,D,R1,R2,d0; Ts)
+names = SignalNames(x = ["temperature", "temperature rate"], u = String[], y = ["temperature"], name = "KF")
+kf = KalmanFilter(A,B,C,D,R1,R2,d0; Ts, names)
 ```
 
 ### Perform filtering
@@ -263,7 +264,7 @@ function get_opt_kf(θ)
 	α = logistic(θ[4])
 	A = SA[1 1; 0 α]
 	d0T = LowLevelParticleFilters.SimpleMvNormal(T.(d0.μ), T.(d0.Σ))
-	KalmanFilter(A,B,C,D,R1,R2,d0T; Ts, check=false)
+	KalmanFilter(A,B,C,D,R1,R2,d0T; Ts, check=false, names)
 end
 
 cost(θ) = -loglik(get_opt_kf(θ), u_full, y_full)

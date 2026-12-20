@@ -17,7 +17,7 @@ end
 
 
 """
-    SqKalmanFilter(A,B,C,D,R1,R2,d0=MvNormal(R1); p = NullParameters(), α=1)
+    SqKalmanFilter(A,B,C,D,R1,R2,d0=MvNormal(R1); p = NullParameters(), α=1, names)
 
 
 A standard Kalman filter on square-root form. This filter may have better numerical performance when the covariance matrices are ill-conditioned.
@@ -43,6 +43,8 @@ The internal fields storing covariance matrices are for this filter storing the 
 ```math
 R(t+1|t) = α AR(t)A^T + R_1
 ```
+
+The keyword argument `names` accepts a [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering and smoothing solutions.
 
 Ref: "A Square-Root Kalman Filter Using Only QR Decompositions", Kevin Tracy https://arxiv.org/abs/2208.06452
 """
