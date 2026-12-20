@@ -161,7 +161,7 @@ function correct!(uikf::UIKalmanFilter, u, y, p=parameters(uikf), t::Real=index(
     # Compute SVD of R̃^{-1/2} * C * G
     S̃_sqrt = R̃_chol.U  # R̃^{1/2}
     F_normalized = S̃_sqrt \ F
-    U_svd = svd(F_normalized).U
+    U_svd = svd(F_normalized; full=true).U
 
     # Select α according to Theorem 8: use last r rows of U'S̃^{-1}
     α = U_svd[:, (nd+1):end]' / S̃_sqrt

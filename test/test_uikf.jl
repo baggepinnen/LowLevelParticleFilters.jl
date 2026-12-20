@@ -79,3 +79,24 @@ soluikf = forward_trajectory(uikf, u, y)
 @test LowLevelParticleFilters.measurement(uikf) isa Function
 @test LowLevelParticleFilters.dynamics(uikf) isa Function
 @test LowLevelParticleFilters.index(uikf) == T
+
+## Measurement update with the gain K when ny > nd
+# With an almost noise-free measurement and an invertible C, the filtered state is C \ y
+A2 = [0.9 0.2; -0.1 0.8]; B2 = [0.0; 1.0;;]; C2 = [1.0 0.0; 0.3 1.0]; G2 = [1.0; 0.5;;]
+d02 = LowLevelParticleFilters.SimpleMvNormal(zeros(2), Matrix(1.0I(2)))
+uikf2 = UIKalmanFilter(A2, B2, C2, zeros(2, 1), G2, 0.01I(2), 1e-8I(2), d02)
+correct!(uikf2, [0.0], [2.0, -1.0])
+@test uikf2.x ≈ C2 \ [2.0, -1.0] rtol=1e-6
+
+# The UIKF is the limit of a Kalman filter in which the unknown input is white noise with
+# infinite variance. Compare with a Kalman filter that uses a very large variance.
+σ2 = 1e8
+d0 = LowLevelParticleFilters.SimpleMvNormal(zeros(nx), Matrix(P0))
+uikf3 = UIKalmanFilter(A, B, C, zeros(ny, nu), F, R1, R2, d0)
+kf3 = KalmanFilter(A, B, C, zeros(ny, nu), R1 + σ2*F*F', R2, LowLevelParticleFilters.SimpleMvNormal(zeros(nx), P0 + σ2*F*F'))
+u3 = [randn(nu) for _ in 1:20]
+y3 = [C*5randn(nx) for _ in 1:20]
+sol3uikf = forward_trajectory(uikf3, u3, y3)
+sol3kf = forward_trajectory(kf3, u3, y3)
+@test all(isapprox.(sol3uikf.xt, sol3kf.xt, rtol=1e-5, atol=1e-5))
+@test all(isapprox.(sol3uikf.Rt, sol3kf.Rt, rtol=1e-5, atol=1e-5))
