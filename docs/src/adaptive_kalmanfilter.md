@@ -37,7 +37,7 @@ B = zeros(2, 0)
 C = [1 0]
 D = zeros(0, 0)
 R2 = [1;;]
-names = SignalNames(x = ["position", "velocity"], u = String[], y = ["position"], name = "KF")
+names = SignalNames(x = ["p", "v"], u = String[], y = ["p"], name = "KF")
 
 σws = [1e-2, 1e-5] # Dynamics noise standard deviations
 

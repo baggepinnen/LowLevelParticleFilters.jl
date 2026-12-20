@@ -270,6 +270,7 @@ Base.iterate(r::KalmanSmoothingSolution, ::Val{:done}) = nothing
 
 
 @recipe function plot(timevec::AbstractVector{<:Real}, sol::KalmanSmoothingSolution; plotx = true, plotxt=true, plotu=true, ploty=true, plotyh=true, plotyht=false, plote=false, plotxT = true, plotRT=true, plotyhT=false, plotST=false, names = sol.f.names, name = names.name, σ = 1.96)
+    system_name = name
     isempty(name) || (name = name*" ")
     kf = sol.f
 
@@ -291,6 +292,8 @@ Base.iterate(r::KalmanSmoothingSolution, ::Val{:done}) = nothing
         plotyh := plotyh
         plotyht := plotyht
         plote := plote
+        names := names
+        name := system_name
         sol.sol
     end
 

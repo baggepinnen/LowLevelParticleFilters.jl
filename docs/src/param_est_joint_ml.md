@@ -67,7 +67,7 @@ x, u, y = simulate(ukf_true, u, p_true)
 
 plot(
     plot(reduce(hcat, x)', title="State", label=["h1" "h2" "h3" "h4"]),
-    plot(reduce(hcat, y)', title="Measurements", label=["y1" "y2"]),
+    plot(reduce(hcat, y)', title="Measurements", label=permutedims(names.y)),
     plot(reduce(hcat, u)', title="Inputs", label=["u1" "u2"]),
     layout = (3,1), size = (800, 700),
 )

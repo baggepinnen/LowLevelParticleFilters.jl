@@ -240,7 +240,7 @@ end
 nx = 2  # State: [temperature, cloud_cover]
 nu = 1  # Input: heater power
 ny = data.ny  # Output dimension depends on whether cloud cover is measured
-names = SignalNames(x = ["T_room", "cloud_cover"], u = ["P_heater"], y = data.measure_cloud_cover ? ["T_room", "cloud_cover"] : ["T_room"], name = "UKF") # Signal names used as plot labels
+names = SignalNames(x = ["T", "C"], u = ["P"], y = data.measure_cloud_cover ? ["T", "C"] : ["T"], name = "UKF") # Signal names used as plot labels
 nothing # hide
 ```
 
@@ -527,7 +527,7 @@ kf_sigmoid = UnscentedKalmanFilter(
     SimpleMvNormal(x0_sigmoid, R1);
     p = params_sigmoid,
     ny, nu, Ts,
-    names = SignalNames(x = ["T_room", "logit_cloud_cover"], u = names.u, y = names.y, name = "Sigmoid"),
+    names = SignalNames(x = ["T", "logit C"], u = names.u, y = names.y, name = "Sigmoid"),
 )
 
 sol_sigmoid = forward_trajectory(kf_sigmoid, data.u, data.y)

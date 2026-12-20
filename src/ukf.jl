@@ -1068,7 +1068,7 @@ sees the decomposed `(x, z)`.
   Otherwise write your own — the contract is just `(f, z0) -> z`.
 
 # Optional keyword arguments
-- `names`: a [`SignalNames`](@ref) object that specifies the names of the differential state, input and output signals, used as labels when plotting filtering and smoothing solutions.
+- `names`: a [`SignalNames`](@ref) object that specifies the names of the differential state, input and output signals, used as labels when plotting filtering solutions.
 
 See [`DAEUnscentedKalmanFilter`](@ref) for the algorithm, type-parameter
 semantics, and field meanings.

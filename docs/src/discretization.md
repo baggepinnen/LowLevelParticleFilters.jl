@@ -190,7 +190,7 @@ measurement(x, u, p, t) = SA[x[1], x[2]]
 nx = 4  # state dimension
 nu = 2  # input dimension
 ny = 2  # output dimension
-names = SignalNames(x = ["x position", "y position", "heading", "velocity"], u = ["acceleration", "angular velocity"], y = ["x position", "y position"], name = "EKF")
+names = SignalNames(x = ["x", "y", "θ", "v"], u = ["a", "ω"], y = ["x", "y"], name = "EKF")
 
 # Base sample time for the filter, the control input is updated at this interval
 Ts = 0.1

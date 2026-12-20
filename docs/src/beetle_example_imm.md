@@ -37,7 +37,7 @@ We then define some properties of the dynamics and the filter. We will use an [`
 ```@example beetle_imm
 nx = 4 # Dimension of state: we have position (2d), speed and angle
 ny = 2 # Dimension of measurements, we can measure the x and the y
-names = SignalNames(x = ["x", "y", "speed", "angle"], u = String[], y = ["x", "y"], name = "UKF") # Signal names used as plot labels
+names = SignalNames(x = ["x", "y", "v", "θ"], u = String[], y = ["x", "y"], name = "UKF") # Signal names used as plot labels
 @inline pos(s) = s[SVector(1,2)]
 @inline vel(s) = s[3]
 @inline ϕ(s) = s[4]

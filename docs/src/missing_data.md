@@ -26,7 +26,7 @@ C  = SA[1.0 0]
 R1 = σw^2*LowLevelParticleFilters.double_integrator_covariance_smooth(Ts)
 R2 = SA[σe^2;;]
 d0 = SimpleMvNormal(SA[0.0, 0.0], SA[1.0 0; 0 1.0])
-names = SignalNames(x = ["position", "velocity"], u = String[], y = ["position"], name = "KF")
+names = SignalNames(x = ["p", "v"], u = String[], y = ["p"], name = "KF")
 kf = KalmanFilter(A, B, C, 0, R1, R2, d0; Ts, names)
 
 T = 300

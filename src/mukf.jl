@@ -166,7 +166,7 @@ where ``x^n`` is the nonlinear substate and ``x^l`` is the linear substate. This
 * `Ts`: Sampling time (default: 1.0)
 * `p`: Parameters (default: NullParameters())
 * `weight_params`: Unscented transform parameters (default: [`TrivialParams`](@ref), as for the [`UnscentedKalmanFilter`](@ref))
-* `names`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering and smoothing solutions.
+* `names`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering solutions.
 * `n_inds`: Optional index vector for nonlinear state elements in full state vector (default: `1:nxn`). Allows arbitrary state ordering.
 * `l_inds`: Optional index vector for linear state elements in full state vector (default: `nxn+1:nx`). Must be provided together with `n_inds`.
   """

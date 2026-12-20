@@ -102,7 +102,7 @@ R1 = SMatrix{nx,nx}(Diagonal([1e-4, 1e-4, 1e-2]))
 R2 = SMatrix{ny,ny}(Diagonal([σy^2]))
 x0 = SA[20.0, 12.0, 0.0]
 P0 = SMatrix{nx,nx}(Diagonal([0.1, 4.0, 1.0])) # The envelope temperature is not measured
-names = SignalNames(x = ["indoor temperature", "envelope temperature", "heat flow disturbance"], u = ["heater power", "ambient temperature"], y = ["indoor temperature"], name = "EKF") # Signal names used as plot labels
+names = SignalNames(x = ["Ti", "Te", "d"], u = ["Ph", "Ta"], y = ["Ti"], name = "EKF") # Signal names used as plot labels
 
 function filter_from_parameters(θ, ρ = 1)
     T = eltype(θ)

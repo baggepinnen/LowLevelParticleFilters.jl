@@ -141,7 +141,7 @@ nothing # hide
 R1 = 1e-4LowLevelParticleFilters.double_integrator_covariance(1) |> SMatrix{2,2}
 R2 = SA[0.1^2;;]
 d0 = LowLevelParticleFilters.SimpleMvNormal(SA[y[1], 0], SA[100.0 0; 0 0.1])
-names = SignalNames(x = ["temperature", "temperature rate"], u = String[], y = ["temperature"], name = "KF")
+names = SignalNames(x = ["T", "Ṫ"], u = String[], y = ["T"], name = "KF")
 kf = KalmanFilter(A,B,C,D,R1,R2,d0; Ts, names)
 ```
 

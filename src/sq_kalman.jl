@@ -44,7 +44,7 @@ The internal fields storing covariance matrices are for this filter storing the 
 R(t+1|t) = α AR(t)A^T + R_1
 ```
 
-The keyword argument `names` accepts a [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering and smoothing solutions.
+The keyword argument `names` accepts a [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering solutions.
 
 Ref: "A Square-Root Kalman Filter Using Only QR Decompositions", Kevin Tracy https://arxiv.org/abs/2208.06452
 """

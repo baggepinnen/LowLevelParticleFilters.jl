@@ -23,7 +23,7 @@ where `d(k)` is an unknown input vector, `w ~ N(0, R1)`, and `e ~ N(0, R2)`.
 - `kf::KalmanFilter`: An existing Kalman filter containing A, B, C, D, R1, R2, and initial state
 - `G`: Unknown input matrix (nx × nd) or function `G(x,u,p,t)` returning such a matrix
 - `A, B, C, D, R1, R2, d0`: Standard Kalman filter parameters (see [`KalmanFilter`](@ref))
-- `names`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering and smoothing solutions. When `kf` is provided, the names of `kf` are used.
+- `names`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering solutions. When `kf` is provided, the names of `kf` are used.
 
 # Requirements:
 The filter requires that `rank(C*G) = size(G,2)` (full column rank). This ensures that the

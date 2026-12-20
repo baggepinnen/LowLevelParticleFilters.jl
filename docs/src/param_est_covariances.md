@@ -39,7 +39,7 @@ C = SA[1.0 0]
 R1_true = double_integrator_covariance_smooth(Ts, σw^2)
 R2_true = SA[σe^2;;]
 d0 = SimpleMvNormal(SA[0.0, 0.0], SMatrix{2,2}(1.0I(2)))
-names = SignalNames(x = ["position", "velocity"], u = ["force"], y = ["position"], name = "KF") # Signal names used as plot labels
+names = SignalNames(x = ["p", "v"], u = ["F"], y = ["p"], name = "KF") # Signal names used as plot labels
 kf_true = KalmanFilter(A, B, C, 0, R1_true, R2_true, d0; Ts, names)
 
 T = 2000 # Number of samples
