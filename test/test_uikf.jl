@@ -29,6 +29,9 @@ P0 = 10.0 * I(nx)
 
 # Create filter
 uikf = UIKalmanFilter(A, B, C, zeros(ny, nu), F, R1, R2; nu, ny)
+@test uikf.names.name == "UIKF"
+sn = SignalNames(x = ["x$i" for i in 1:nx], u = ["u$i" for i in 1:nu], y = ["y$i" for i in 1:ny], name = "named")
+@test UIKalmanFilter(A, B, C, zeros(ny, nu), F, R1, R2; nu, ny, names = sn).names === sn
 
 # Simulate system for 100 time steps
 T = 100

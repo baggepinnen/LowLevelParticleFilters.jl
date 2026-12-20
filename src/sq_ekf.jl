@@ -13,8 +13,8 @@ struct SqExtendedKalmanFilter{IPD, IPM, KF <: SqKalmanFilter, F, G, A} <: Abstra
 end
 
 """
-    SqExtendedKalmanFilter(kf, dynamics, measurement; Ajac, Cjac)
-    SqExtendedKalmanFilter(dynamics, measurement, R1,R2,d0=MvNormal(Matrix(R1)); nu::Int, p = NullParameters(), α = 1.0, check = true)
+    SqExtendedKalmanFilter(kf, dynamics, measurement; Ajac, Cjac, names)
+    SqExtendedKalmanFilter(dynamics, measurement, R1,R2,d0=MvNormal(Matrix(R1)); nu::Int, p = NullParameters(), α = 1.0, check = true, names)
 
 A nonlinear state estimator propagating uncertainty using linearization with square-root covariance representation.
 
@@ -40,6 +40,8 @@ where `w ~ N(0, R1)`, `e ~ N(0, R2)` and `x(0) ~ d0`
 For the square-root formulation, `R1` and `R2` can be provided as:
 - Regular covariance matrices (will be converted to Cholesky factors internally)
 - `UpperTriangular` matrices representing the Cholesky factors
+
+The keyword argument `names` accepts a [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering and smoothing solutions.
 
 See also [`ExtendedKalmanFilter`](@ref) for the standard formulation and [`SqKalmanFilter`](@ref) for the linear square-root filter.
 """

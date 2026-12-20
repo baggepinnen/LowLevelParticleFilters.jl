@@ -259,6 +259,7 @@ R0l = SMatrix{nxl,nxl}(Diagonal([1.0, 1.0, 1.0, 0.01, 0.0001]))    # Uncertainty
 R0_full = [[R0n zeros(SMatrix{nxn,nxl})]; [zeros(SMatrix{nxl,nxn}) R0l]]
 
 d0 = LowLevelParticleFilters.SimpleMvNormal(x0_full, R0_full)
+names = SignalNames(x = ["vx", "vy", "vz", "x", "y", "z", "1/m", "Cd/m"], u = ["Fx", "Fy", "Fz"], y = ["x", "y", "z", "vx", "vy", "vz"], name = "MUKF") # Signal names used as plot labels
 
 # Create measurement model
 mm = RBMeasurementModel(measurement, R2, ny)
@@ -275,6 +276,7 @@ mukf = MUKF(;
     nu,
     ny,
     Ts,
+    names,
 )
 
 # Run estimation
@@ -339,7 +341,8 @@ ukf = UnscentedKalmanFilter(
     MvNormal(x0_full, R0_full);
     ny = ny,
     nu = nu,
-    Ts = Ts
+    Ts = Ts,
+    names = SignalNames(names, "UKF"),
 )
 
 sol_ukf = forward_trajectory(ukf, u, y)
@@ -465,6 +468,7 @@ mukf_rk4 = MUKF(;
     nu,
     ny,
     Ts,
+    names,
 )
 
 sol_rk4 = forward_trajectory(mukf_rk4, u, y)

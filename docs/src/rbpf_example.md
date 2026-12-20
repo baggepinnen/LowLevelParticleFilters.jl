@@ -90,7 +90,7 @@ d0n = SimpleMvNormal(x0n, R0n)
 
 kf    = KalmanFilter(Al, Bl, Cl, 0, R1l, R2, d0l; ny, nu) # Since we are providing a function instead of a matrix for C, we also provide the number of outputs ny
 mm    = RBMeasurementModel(g, R2, ny)
-names = SignalNames(x=["\$x^n_1\$", "\$x^l_2\$", "\$x^l_3\$", "\$x^l_4\$"], u=[], y=["\$y_1\$", "\$y_2\$"], name="RBPF") # For nicer labels in the plot
+names = SignalNames(x=["\$x^n_1\$", "\$x^l_2\$", "\$x^l_3\$", "\$x^l_4\$"], u=[], y=["\$y_1\$", "\$y_2\$"], name="RBPF") # Signal names used as plot labels
 pf    = RBPF(N, kf, fn, mm, R1n, d0n; nu, An, Ts=1.0, names)
 Random.seed!(pf.rng, 1234)
 

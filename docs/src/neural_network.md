@@ -143,8 +143,10 @@ We may now initialize our filters and perform the estimation. Here, we use the f
 
 We plot the one-step ahead prediction of the outputs and compare to the "measured" data.
 ```@example ADAPTIVE_NN
-ekf = ExtendedKalmanFilter(dynamics, measurement, R1, R2, SimpleMvNormal(s0, 100R1); nu, check=false, Ajac, Cjac, Ts)
-ukf = UnscentedKalmanFilter(dynamics, measurement, R1, R2, SimpleMvNormal(s0, 100R1); nu, ny, Ts)
+ynames = ["h1", "h2", "h3", "h4"]
+names = SignalNames(x = [ynames; ["nn_$i" for i in 1:length(parr)]], u = ["u1", "u2"], y = ynames, name = "EKF") # Signal names used as plot labels
+ekf = ExtendedKalmanFilter(dynamics, measurement, R1, R2, SimpleMvNormal(s0, 100R1); nu, check=false, Ajac, Cjac, Ts, names)
+ukf = UnscentedKalmanFilter(dynamics, measurement, R1, R2, SimpleMvNormal(s0, 100R1); nu, ny, Ts, names = SignalNames(names, "UKF"))
 
 @time sole = forward_trajectory(ekf, data.u, data.x)
 @time solu = forward_trajectory(ukf, data.u, data.x)

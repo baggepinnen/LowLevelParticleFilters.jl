@@ -45,7 +45,7 @@ end
 
 
 """
-    KalmanFilter(A,B,C,D,R1,R2,d0=MvNormal(R1); p = NullParameters(), α=1, check=true)
+    KalmanFilter(A,B,C,D,R1,R2,d0=MvNormal(R1); p = NullParameters(), α=1, check=true, names)
 
 The matrices `A,B,C,D` define the dynamics
 ```
@@ -68,6 +68,8 @@ R(t+1|t) = α AR(t)A^T + R_1
 ```
 
 If `check = true (default)` the function will check that the eigenvalues of `A` are less than 2 in absolute value. Large eigenvalues may be an indication that the system matrices are representing a continuous-time system and the user has forgotten to discretize it. Turn off this check by setting `check = false`.
+
+The keyword argument `names` accepts a [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering and smoothing solutions.
 
 # Tutorials on Kalman filtering
 The tutorial ["How to tune a Kalman filter"](https://juliahub.com/pluto/editor.html?id=ad9ecbf9-bf83-45e7-bbe8-d2e5194f2240) details how to figure out appropriate covariance matrices for the Kalman filter, as well as how to add disturbance models to the system model. See also the [tutorial in the documentation](https://baggepinnen.github.io/LowLevelParticleFilters.jl/stable/adaptive_kalmanfilter/)

@@ -37,13 +37,14 @@ B = zeros(2, 0)
 C = [1 0]
 D = zeros(0, 0)
 R2 = [1;;]
+names = SignalNames(x = ["position", "velocity"], u = String[], y = ["position"], name = "KF")
 
 σws = [1e-2, 1e-5] # Dynamics noise standard deviations
 
 fig = plot(Y, lab="Measurement")
 for σw in σws
     R1 = σw*[Ts^3/3 Ts^2/2; Ts^2/2 Ts] # The dynamics noise covariance matrix is σw*Bw*Bw' where Bw = [Ts^2/2; Ts]
-    kf = KalmanFilter(A, B, C, D, R1, R2)
+    kf = KalmanFilter(A, B, C, D, R1, R2; names)
     measure = LowLevelParticleFilters.measurement(kf)
     yh = [measure(state(kf), u[1], nothing, 1)] 
     for t = 1:T # Main filter loop
@@ -69,7 +70,7 @@ When implementing behavior such as time varying covariance, we may either implem
 ```@example ADAPTIVE_KALMAN
 σw = 1e-5 # Set the covariance to a low value by default
 R1 = σw*[Ts^3/3 Ts^2/2; Ts^2/2 Ts]
-kf = KalmanFilter(A, B, C, D, R1, R2)
+kf = KalmanFilter(A, B, C, D, R1, R2; names)
 measure = LowLevelParticleFilters.measurement(kf)
 
 # Some arrays to store simulation data
@@ -111,7 +112,7 @@ As mentioned above, in this code snippet we make use of the callback functionali
 σw  = 1e-5 # Set the covariance to a low value by default
 σwt = 1.0
 R1  = σw*[Ts^3/3 Ts^2/2; Ts^2/2 Ts]
-kf  = KalmanFilter(A, B, C, D, R1, R2)
+kf  = KalmanFilter(A, B, C, D, R1, R2; names)
 measure = LowLevelParticleFilters.measurement(kf)
 
 function pre_predict_cb(kf, u, y, p, t, ll, e, S, Sᵪ)

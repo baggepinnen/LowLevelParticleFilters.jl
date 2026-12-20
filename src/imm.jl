@@ -16,7 +16,7 @@ end
 
 
 """
-    IMM(models, P, μ; check = true, p = NullParameters(), interact = true)
+    IMM(models, P, μ; check = true, p = NullParameters(), interact = true, names)
 
 Interacting Multiple Model (IMM) filter. This filter is a combination of multiple Kalman-type filters, each with its own state and covariance. The IMM filter is a probabilistically weighted average of the states and covariances of the individual filters. The weights are determined by the probability matrix `P` and the mixing probabilities `μ`.
 
@@ -47,6 +47,7 @@ Ref: "Interacting multiple model methods in target tracking: a survey", E. Mazor
 - `check`: If `true`, check that the inputs are valid. If `false`, skip the checks.
 - `p`: Parameters for the filter. NOTE: this `p` is shared among all internal filters. The internal `p` of each filter will be overridden by this one.
 - `interact`: If `true`, the filter will run the interaction as part of [`update!`](@ref) and [`forward_trajectory`](@ref). If `false`, the filter will not run the interaction step. This choice can be overridden by passing the keyword argument `interact` to the respective functions.
+- `names`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering and smoothing solutions. Defaults to the names of the first model with the system name `"IMM"`.
 """
 function IMM(models, P::AbstractMatrix, μ::AbstractVector; check=true, p = NullParameters(), interact = true, names = SignalNames(models[1].names, "IMM"))
     if check

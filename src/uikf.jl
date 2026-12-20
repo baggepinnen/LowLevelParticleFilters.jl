@@ -23,6 +23,7 @@ where `d(k)` is an unknown input vector, `w ~ N(0, R1)`, and `e ~ N(0, R2)`.
 - `kf::KalmanFilter`: An existing Kalman filter containing A, B, C, D, R1, R2, and initial state
 - `G`: Unknown input matrix (nx × nd) or function `G(x,u,p,t)` returning such a matrix
 - `A, B, C, D, R1, R2, d0`: Standard Kalman filter parameters (see [`KalmanFilter`](@ref))
+- `names`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering and smoothing solutions. When `kf` is provided, the names of `kf` are used.
 
 # Requirements:
 The filter requires that `rank(C*G) = size(G,2)` (full column rank). This ensures that the
@@ -62,8 +63,9 @@ end
 # Constructor from scratch
 function UIKalmanFilter(A, B, C, D, G, R1, R2, d0=SimpleMvNormal(R1);
                        Ts=1.0, p=NullParameters(), α=1.0, check=true,
-                       nx=length(d0), nu=size(B,2), ny=size(C,1))
-    kf = KalmanFilter(A, B, C, D, R1, R2, d0; Ts, p, α, check, nx, nu, ny)
+                       nx=length(d0), nu=size(B,2), ny=size(C,1),
+                       names=default_names(nx, nu, ny, "UIKF"))
+    kf = KalmanFilter(A, B, C, D, R1, R2, d0; Ts, p, α, check, nx, nu, ny, names)
     UIKalmanFilter(kf, G)
 end
 

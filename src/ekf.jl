@@ -8,8 +8,8 @@ struct ExtendedKalmanFilter{IPD, IPM, KF <: KalmanFilter, F, G, A} <: AbstractEx
 end
 
 """
-    ExtendedKalmanFilter(kf, dynamics, measurement; Ajac, Cjac)
-    ExtendedKalmanFilter(dynamics, measurement, R1,R2,d0=MvNormal(Matrix(R1)); nu::Int, p = NullParameters(), α = 1.0, check = true)
+    ExtendedKalmanFilter(kf, dynamics, measurement; Ajac, Cjac, names)
+    ExtendedKalmanFilter(dynamics, measurement, R1,R2,d0=MvNormal(Matrix(R1)); nu::Int, p = NullParameters(), α = 1.0, check = true, names)
 
 A nonlinear state estimator propagating uncertainty using linearization.
 
@@ -38,6 +38,8 @@ end
 ```
 When providing functions, the dimensions of the state, input and output, `nx, nu, ny` must be provided as keyword arguments to the `ExtendedKalmanFilter` constructor since these cannot be inferred from the function signature.
 For maximum performance, provide statically sized matrices from StaticArrays.jl
+
+The keyword argument `names` accepts a [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering and smoothing solutions.
 
 See also [`UnscentedKalmanFilter`](@ref) which is typically more accurate than `ExtendedKalmanFilter`. See [`KalmanFilter`](@ref) for detailed instructions on how to set up a Kalman filter `kf`.
 """

@@ -7,6 +7,16 @@ A structure representing the names of the signals in a system.
 - `u::Vector{String}`: Names of the input variables
 - `y::Vector{String}`: Names of the output variables
 - `name::String`: Name of the system
+
+The names are used as labels when plotting filtering and smoothing solutions. A `SignalNames` object is passed to a filter constructor using the keyword argument `names`, or directly to the plot command, e.g., `plot(sol; names)`. The system name is prepended to the labels, which distinguishes several solutions plotted in the same figure.
+
+# Example
+```julia
+names = SignalNames(x = ["position", "velocity"], u = ["force"], y = ["position"], name = "KF")
+kf = KalmanFilter(A, B, C, D, R1, R2, d0; names)
+sol = forward_trajectory(kf, u, y)
+plot(sol)
+```
 """
 @kwdef struct SignalNames
     x::Vector{String} = [""]

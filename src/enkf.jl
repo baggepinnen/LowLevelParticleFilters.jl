@@ -37,7 +37,7 @@ where `w ~ N(0, R1)` and `e ~ N(0, R2)`. The former (default) assumes that the n
 - `rng = Random.Xoshiro(rand(UInt64))`: Random number generator. The default is seeded from the global random number generator.
 - `threads = false`: Use threads to propagate ensemble members in parallel. Only activate this
   if your dynamics and measurement functions are thread-safe.
-- `names = default_names(...)`: Signal names for plotting
+- `names = default_names(...)`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering and smoothing solutions.
 
 # Algorithm
 
