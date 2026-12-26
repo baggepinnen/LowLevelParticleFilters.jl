@@ -127,6 +127,39 @@ end
     @test DirectionalMUKF(; dynamics = pld, V, measurement_model = mm, R1, d0 = SimpleMvNormal(Float32.(d0.μ), Float32.(R0)), nu = 1).x isa SVector{4,Float32}
 end
 
+@testset "Rounding errors" begin
+    d32 = SimpleMvNormal(SA[0f0, 0f0], SMatrix{2,2,Float32}(I))
+    m32 = LinearMeasurementModel(SA[1f0 0f0], 0, SA[1f0;;])
+    # The derivative along V is large at the mean, the variance must not become negative
+    v = SA[1f0; 4f0;;]
+    dkf = DirectionalMUKF(; dynamics = (x, u, p, t) -> SA[tanh(1000*(x[1] + 4x[2])), 0f0*x[1]], V = v, measurement_model = m32, R1 = @SMatrix(zeros(Float32, 2, 2)), d0 = d32, nu = 0)
+    predict!(dkf, SA[0f0])
+    @test dkf.R[1, 1] ≈ 1 rtol=1e-3
+    # A constant function is propagated exactly also with a small spread
+    dkf = DirectionalMUKF(; dynamics = (x, u, p, t) -> SA[2.2f0, 1.2f0] .+ 0 .* x, V = v, measurement_model = m32, R1 = @SMatrix(zeros(Float32, 2, 2)), d0 = d32, nu = 0, weight_params = MerweParams())
+    predict!(dkf, SA[0f0])
+    @test dkf.x == SA[2.2f0, 1.2f0]
+    @test iszero(dkf.R)
+end
+
+@testset "Online use" begin
+    # Explicit measurement model without p and t
+    a, b = deepcopy(kf), deepcopy(kf)
+    @test correct!(a, mm, u[1], y[1]).ll == correct!(b, u[1], y[1]).ll
+    # The initial distribution is not modified by the measurement update of arrays with dynamic size
+    m = UKFMeasurementModel{Float64,false,false}((x, u, p, t) -> x[1:1], [1.0;;]; nx = 2, ny = 1)
+    dkf = DirectionalMUKF(; dynamics = (x, u, p, t) -> x, V = [1.0; 0;;], measurement_model = m, R1 = [1.0 0; 0 1], d0 = SimpleMvNormal([0.0, 0.0], [1.0 0; 0 1]), nu = 0)
+    ll = correct!(dkf, Float64[], [1.0]).ll
+    reset!(dkf)
+    @test dkf.R == I(2)
+    @test correct!(dkf, Float64[], [1.0]).ll == ll
+end
+
+@testset "Dynamics with restricted argument types" begin
+    ft(x::SVector, u, p, t) = f(x, u, p, t)
+    @test DirectionalMUKF(; dynamics = ft, V, measurement_model = mm, common...).dynamics === ft
+end
+
 @testset "Allocations" begin
     step!(kf, u, y) = (correct!(kf, u, y); predict!(kf, u); nothing)
     measure(kf, u, y) = (step!(kf, u, y); @allocated step!(kf, u, y))

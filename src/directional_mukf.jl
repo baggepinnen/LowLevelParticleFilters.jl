@@ -5,7 +5,7 @@ Discrete-time dynamics on the form
 ```math
 x_{t+1} = A x_t + c + B h(x_t, u_t, p, t)
 ```
-where only the function ``h`` is nonlinear. When used in a [`DirectionalMUKF`](@ref), sigma points are propagated through ``h`` only, which reduces the computational cost when the output dimension of ``h`` is smaller than the state dimension.
+where only the vector-valued function ``h`` is nonlinear. When used in a [`DirectionalMUKF`](@ref), sigma points are propagated through ``h`` only, which reduces the computational cost when the output dimension of ``h`` is smaller than the state dimension.
 
 `A`, `B` and `c` are arrays or functions of `(x, u, p, t)`. Functions are evaluated once per time step at the mean of the state estimate and may depend on `u, p, t`, but must not depend on `x`, since all nonlinear dependence on the state is represented by `h`. The effect of a control input is included in `c` or `h`.
 
@@ -64,14 +64,16 @@ where ``V`` has size ``n_x \\times r`` with linearly independent columns. The fi
 
 For maximum performance, let `d0`, `R1`, `V` and the output of `dynamics` be static arrays.
 
-Smoothing is not supported.
+Smoothing is not supported. A cross-covariance `R12` in the measurement model is taken into account by the measurement update but not by [`simulate`](@ref), which draws independent noise samples.
 
 # Extended help
 ## Selection of the directions
-A direction ``d`` can be excluded from ``V`` if the Jacobian of the dynamics times ``d`` is the same for all values of the state. If `Js` is a vector of Jacobians evaluated at several representative points, the directions that enter nonlinearly are spanned by the right singular vectors, with nonzero singular values, of the matrix `reduce(vcat, [J - Js[1] for J in Js[2:end]])`. The discretization affects the result, since the stages of a Runge-Kutta method evaluate the nonlinearity at states that depend on additional state variables.
+A direction ``d`` can be excluded from ``V`` if the Jacobian of the dynamics times ``d`` is the same for all values of the state, with `u, p, t` fixed. If `Js` is a vector of Jacobians evaluated at many randomly sampled states for the same `u, p, t`, the directions that enter nonlinearly can be estimated by the right singular vectors, with singular values larger than the rounding errors, of the matrix `reduce(vcat, [J - Js[1] for J in Js[2:end]])`. Too few samples, or samples confined to a region in which the dynamics are linear, result in missing directions. Repeat the calculation for several inputs, since the directions may depend on `u, p, t`. The discretization affects the result, since the stages of a Runge-Kutta method evaluate the nonlinearity at states that depend on additional state variables.
 
 ## Choice of weights
-With [`TrivialParams`](@ref), the unscented transform estimates the mean of ``\\xi^2, \\xi \\sim \\mathcal{N}(0, 1)`` as ``2r/(2r+1)``. The error increases when ``r`` is reduced, for ``r = 1`` the estimate is 2/3. For ``r \\leq 3``, the parameters `MerweParams(α = 1.0, β = 0.0, κ = 3.0 - r)` correspond to the exact second and fourth moments of ``\\xi`` along each direction.
+With [`TrivialParams`](@ref), the unscented transform estimates the mean of ``\\xi^2, \\xi \\sim \\mathcal{N}(0, 1)`` as ``2r/(2r+1)``. The error increases when ``r`` is reduced, for ``r = 1`` the estimate is 2/3. For ``r \\leq 3``, the parameters `MerweParams(α = 1.0, β = 0.0, κ = 3.0 - r)` correspond to the exact second and fourth moments of ``\\xi`` along each direction in which the sigma points are placed.
+
+The matrix `V'*R*V` must be positive definite, where `R` is the covariance of the state. The sigma points depend on the choice of basis: two matrices `V` that span the same directions may result in different estimates for a nonlinear function.
 
 ## Example
 The nonlinearity below depends on the sum of the two state variables, which implies that no partitioning of the state variables reduces the number of sigma points, while a single direction is sufficient for the `DirectionalMUKF`.
@@ -118,7 +120,7 @@ function DirectionalMUKF(;
     names = default_names(length(d0), nu, measurement_model.ny, "DirectionalMUKF"),
 )
     nx = length(d0)
-    has_oop(dynamics) || throw(ArgumentError("DirectionalMUKF requires out-of-place dynamics f(x, u, p, t)."))
+    has_ip(dynamics) && !has_oop(dynamics) && throw(ArgumentError("DirectionalMUKF requires out-of-place dynamics f(x, u, p, t)."))
     isinplace(measurement_model) && throw(ArgumentError("DirectionalMUKF requires an out-of-place measurement model."))
     measurement_model isa UKFMeasurementModel{false,true} && throw(ArgumentError("DirectionalMUKF does not support measurement models with augmented noise."))
     if dynamics isa PartiallyLinearDynamics
@@ -127,7 +129,7 @@ function DirectionalMUKF(;
         Ajac = DefaultJacobian((x, u, p, t) -> ForwardDiff.jacobian(x -> dynamics(x, u, p, t), x))
     end
     if V isa AbstractMatrix
-        size(V, 1) == nx && size(V, 2) <= nx || throw(ArgumentError("V must have $nx rows and at most $nx columns, got size $(size(V))."))
+        size(V, 1) == nx && 1 <= size(V, 2) <= nx || throw(ArgumentError("V must have $nx rows and between 1 and $nx columns, got size $(size(V))."))
     end
     x = convert_x0_type(mean(d0))
     R = convert_cov_type(R1, cov(d0))
@@ -139,7 +141,7 @@ function DirectionalMUKF(;
             V = SMatrix{nx,size(V, 2)}(V)
         end
     end
-    DirectionalMUKF(dynamics, V, Ajac, measurement_model, R1, SimpleMvNormal(x, R), x, R, 0, Ts, nx, nu, measurement_model.ny, p, weight_params, names)
+    DirectionalMUKF(dynamics, V, Ajac, measurement_model, R1, SimpleMvNormal(copy(x), copy(R)), x, R, 0, Ts, nx, nu, measurement_model.ny, p, weight_params, names)
 end
 
 function Base.getproperty(kf::DirectionalMUKF, s::Symbol)
@@ -166,33 +168,37 @@ _outer_points(Y::AbstractVector) = @view Y[2:end]
 @inline _symmetric_differences(Y::Tuple, ::SMatrix{<:Any,r}) where r = hcat(ntuple(i -> Y[1+i] - Y[1+r+i], Val(r))...)
 _symmetric_differences(Y, G) = (r = size(G, 2); reduce(hcat, [Y[1+i] - Y[1+r+i] for i in 1:r]))
 
-# Weighted mean and covariance of the propagated points
+# Weighted mean and covariance of the propagated points. The mean is computed from deviations from the center point,
+# which avoids the cancellation of large terms when the spread is small
 @inline function _directional_moments(Y, W)
     Yo = _outer_points(Y)
-    m = W.wm*Y[1] + W.wmi*sum(Yo)
+    m = Y[1] + W.wmi*sum(y -> y - Y[1], Yo)
     m, W.wc*(Y[1] - m)*(Y[1] - m)' + W.wci*sum(y -> (y - m)*(y - m)', Yo)
 end
 
-# G such that G*G' = R*V*inv(V'*R*V)*V'*R, i.e., the part of R that is correlated with V'x
+# G such that G*G' = R*V*inv(V'*R*V)*V'*R, i.e., the part of R that is correlated with V'x, and the Cholesky factor of V'*R*V
 @inline function _directional_factor(R, V, t)
     RV = R*V
     S = symmetrize(V'*RV)
     F = cholesky(Symmetric(S); check = false)
     issuccess(F) || throw_factorization_failure(F, "covariance of the nonlinear directions V'x", t, "V'*R*V", S)
-    RV/F.U
+    RV/F.U, F.U
 end
 
-@inline function _directional_propagate(f, Ajac, x, R, G, W, u, p, t)
+@inline function _directional_propagate(f, Ajac, x, R, G, U, V, W, u, p, t)
     Y = map(xi -> f(xi, u, p, t), _directional_points(x, G, sqrt(W.W)))
     m, S = _directional_moments(Y, W)
     if size(G, 1) > size(G, 2)
         J = get_mat(Ajac, x, u, p, t)
-        S = S + J*(R - G*G')*J'
+        # The covariance conditioned on V'x is P*R*P' with P = I - R*V*inv(V'*R*V)*V'. This form is positive semidefinite
+        # also in the presence of rounding errors, in contrast to R - G*G'
+        JP = J - (J*(G/U'))*V'
+        S = S + JP*R*JP'
     end
     m, S
 end
 
-@inline function _directional_propagate(f::PartiallyLinearDynamics, ::Nothing, x, R, G, W, u, p, t)
+@inline function _directional_propagate(f::PartiallyLinearDynamics, ::Nothing, x, R, G, U, V, W, u, p, t)
     A = get_mat(f.A, x, u, p, t)
     B = get_mat(f.B, x, u, p, t)
     s = sqrt(W.W)
@@ -206,16 +212,16 @@ end
 function predict!(kf::DirectionalMUKF, u, p = parameters(kf), t::Real = index(kf)*kf.Ts; R1 = get_mat(kf.R1, kf.x, u, p, t))
     (; x, R) = kf
     V = get_mat(kf.V, x, u, p, t)
-    G = _directional_factor(R, V, kf.t)
+    G, U = _directional_factor(R, V, kf.t)
     W = UKFWeights(kf.weight_params, size(V, 2), eltype(x))
-    m, S = _directional_propagate(kf.dynamics, kf.Ajac, x, R, G, W, u, p, t)
+    m, S = _directional_propagate(kf.dynamics, kf.Ajac, x, R, G, U, V, W, u, p, t)
     kf.x = m
     kf.R = symmetrize(S + R1)
     kf.t += 1
     nothing
 end
 
-function correct!(kf::DirectionalMUKF, u, y, p = parameters(kf), t::Real = index(kf)*kf.Ts; kwargs...)
+function correct!(kf::DirectionalMUKF, u, y, p, t::Real; kwargs...)
     correct!(kf, kf.measurement_model, u, y, p, t; kwargs...)
 end
 
@@ -223,8 +229,10 @@ dynamics(kf::DirectionalMUKF) = kf.dynamics
 measurement(kf::DirectionalMUKF) = measurement(kf.measurement_model)
 
 function sample_state(kf::DirectionalMUKF, x, u, p = parameters(kf), t = index(kf)*kf.Ts; noise = true)
-    kf.dynamics(x, u, p, t) .+ noise .* rand(SimpleMvNormal(get_mat(kf.R1, x, u, p, t)))
+    xp = kf.dynamics(x, u, p, t)
+    noise ? xp .+ rand(SimpleMvNormal(get_mat(kf.R1, x, u, p, t))) : xp
 end
 function sample_measurement(kf::DirectionalMUKF, x, u, p = parameters(kf), t = index(kf)*kf.Ts; noise = true)
-    measurement(kf)(x, u, p, t) .+ noise .* rand(SimpleMvNormal(get_mat(kf.measurement_model.R2, x, u, p, t)))
+    y = measurement(kf)(x, u, p, t)
+    noise ? y .+ rand(SimpleMvNormal(get_mat(kf.measurement_model.R2, x, u, p, t))) : y
 end
