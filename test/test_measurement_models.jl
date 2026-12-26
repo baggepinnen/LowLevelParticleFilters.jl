@@ -127,4 +127,8 @@ end
         @test kf.R ≈ R - Pxy*(S\Pxy')
         @test kf.R == kf.R'
     end
+    # The innovation covariance is exactly symmetric also when R12 is provided
+    I2 = SA[1.0 0.0; 0.0 1.0]
+    kf = KalmanFilter(I2, zeros(SMatrix{2,1}), I2, 0, I2, I2, LowLevelParticleFilters.SimpleMvNormal(SA[0.0, 0.0], SA[1.0 0.1; 0.1 1.0]))
+    @test issymmetric(correct!(kf, LinearMeasurementModel(I2, 0, I2; R12 = SA[0.0 0.01; 0.04 0.0]), SA[0.0], SA[0.0, 0.0]).S)
 end

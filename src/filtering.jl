@@ -105,7 +105,7 @@ function correct!(kf::AbstractKalmanFilter, mm::LinearMeasurementModel, u, y, p=
     # Pxy is the cross-covariance between the state and the output. It is computed only once, and the posterior covariance is
     # computed without products of matrices that are both of size nx × nx
     Pxy = R*Ct'
-    S = symmetrize(Ct*Pxy)
+    S = Ct*Pxy
     if R12 !== nothing
         # Simon's "Optimal State Estimation" Section 7.1 (Eq. 7.14)
         # For correlated noise where E[w_k v_j^T] = M_k δ_{k-j+1}
@@ -113,6 +113,7 @@ function correct!(kf::AbstractKalmanFilter, mm::LinearMeasurementModel, u, y, p=
         S = S + CR12 + CR12'
         Pxy = Pxy + R12
     end
+    S = symmetrize(S)
     @bangbang S .+= R2
     Sᵪ  = cholesky(Symmetric(S); check = false)
     issuccess(Sᵪ) || throw_factorization_failure(Sᵪ, "innovation covariance", kf.t, "S", S)
