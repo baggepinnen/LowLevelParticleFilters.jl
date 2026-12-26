@@ -90,6 +90,53 @@ end
     end
 end
 
+@testset "DirectionalMeasurementModel" begin
+    # Nonlinear in x[1] - x[4] only
+    g(x, u, p, t) = SA[(x[1] - x[4])^2 + x[2] + u[1], x[3] - x[2]]
+    Vy = SA[1.0; 0; 0; -1;;]
+    for weight_params in (TrivialParams(), MerweParams(α = 1.0, β = 0.0, κ = 1.0))
+        full = UKFMeasurementModel{Float64,false,false}(g, R2; nx = 4, ny = 2, weight_params)
+        dir = DirectionalMeasurementModel(g, R2; ny = 2, V = eye(4), weight_params)
+        a, b = deepcopy(kfp), deepcopy(kfp)
+        ra, rb = correct!(a, full, u[1], y[1]), correct!(b, dir, u[1], y[1])
+        @test ra.ll ≈ rb.ll
+        @test ra.K ≈ rb.K
+        @test a.x ≈ b.x
+        @test a.R ≈ b.R
+    end
+    # Equivalence with the correction with sigma points in transformed coordinates, computed explicitly
+    κ = 2.0 # The spread sqrt(3) results in the exact mean and covariance of a quadratic function
+    exact = MerweParams(; α = 1.0, β = 0.0, κ)
+    C1 = SA[0.0 1 0 0; 0 -1 1 0]
+    for Cjac in (nothing, C1)
+        mmd = DirectionalMeasurementModel(g, R2; ny = 2, V = Vy, Cjac, weight_params = exact)
+        ŷ, S, Pxy = LowLevelParticleFilters.output_moments(kfp, mmd, u[1], nothing, 0, R2)
+        (; x, R) = kfp
+        m = Vy[:, 1]'x; q = Vy*SA[1.0 0]; L = C1 + 2m*q' # Moments of a quadratic function of a Gaussian variable
+        v = (Vy'R*Vy)[1]
+        @test ŷ ≈ g(x, u[1], nothing, 0) + SA[v, 0]
+        @test S ≈ L*R*L' + SA[2v^2 0; 0 0] + R2
+        @test Pxy ≈ R*L'
+        dkf = DirectionalMUKF(; dynamics = pld, V, measurement_model = mmd, common...)
+        @test isfinite(loglik(dkf, u, y))
+        step!(kf, u, y) = (correct!(kf, u, y); predict!(kf, u); nothing)
+        measure(kf, u, y) = (step!(kf, u, y); @allocated step!(kf, u, y))
+        @test measure(dkf, u[1], y[1]) == 0
+    end
+    # Directions given by a function, other filters, and arrays with dynamic size
+    mmf = DirectionalMeasurementModel(g, R2; ny = 2, V = (x, u, p, t) -> Vy)
+    mmc = DirectionalMeasurementModel(g, R2; ny = 2, V = Vy)
+    mmv = DirectionalMeasurementModel((args...) -> Vector(g(args...)), Matrix(R2); ny = 2, V = Matrix(Vy))
+    ukf(mm) = UnscentedKalmanFilter(f, mm, R1, d0; nu = 1, ny = 2, Ts)
+    ref = forward_trajectory(ukf(mmc), u, y)
+    @test same(ref, forward_trajectory(ukf(mmf), u, y))
+    dkfv = DirectionalMUKF(; dynamics = (args...) -> Vector(f(args...)), V = (args...) -> Matrix{Float64}(V(args...)), measurement_model = mmv, R1 = Matrix(R1), d0 = SimpleMvNormal(Vector(d0.μ), Matrix(R0)), nu = 1, Ts)
+    @test same(forward_trajectory(DirectionalMUKF(; dynamics = f, V, measurement_model = mmc, common...), u, y), forward_trajectory(dkfv, u, Vector.(y)))
+    reset!(dkfv)
+    @test dkfv.R == R0
+    @test_throws ArgumentError DirectionalMeasurementModel((y, x, u, p, t) -> nothing, R2; ny = 2, V = Vy)
+end
+
 @testset "Arrays with dynamic size" begin
     dkf = DirectionalMUKF(; dynamics = (x, u, p, t) -> Vector(f(x, u, p, t)), V = (args...) -> Matrix{Float64}(V(args...)), measurement_model = LinearMeasurementModel(Matrix(C), 0, Matrix(R2)),
         R1 = Matrix(R1), d0 = SimpleMvNormal(Vector(d0.μ), Matrix(R0)), nu = 1, Ts)

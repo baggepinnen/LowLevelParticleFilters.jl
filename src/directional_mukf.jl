@@ -52,7 +52,7 @@ where the matrix `V` has size `nx × nxn` with linearly independent columns. As 
 # Arguments
 - `dynamics`: The discrete-time dynamics `x⁺ = f(x, u, p, t)` of the full state, which must be out-of-place, or a [`PartiallyLinearDynamics`](@ref). The latter avoids the computation of a Jacobian and propagates only the nonlinear part through the sigma points.
 - `V`: Matrix with the directions that enter nonlinearly, or a function `V(x, u, p, t)` that returns this matrix. The filter evaluates the function at the mean of the state estimate.
-- `measurement_model`: Any out-of-place [measurement model](@ref measurement_models) with additive noise. A [`LinearMeasurementModel`](@ref) performs the exact update for linear measurements. A [`UKFMeasurementModel`](@ref) uses sigma points of the full state.
+- `measurement_model`: Any out-of-place [measurement model](@ref measurement_models) with additive noise. A [`LinearMeasurementModel`](@ref) performs the exact update for linear measurements. A [`DirectionalMeasurementModel`](@ref) uses sigma points only along the directions that enter the measurement function nonlinearly, while a [`UKFMeasurementModel`](@ref) uses sigma points of the full state.
 - `R1`: Covariance matrix of the dynamics noise, or a function `(x, u, p, t) -> R1`.
 - `d0`: Initial distribution of the state.
 - `nu`: Number of inputs.
@@ -185,14 +185,16 @@ end
     RV/F.U, F.U
 end
 
+# J*P with P = I - R*V*inv(V'*R*V)*V'. The covariance conditioned on V'x is P*R*P', and P*R = P*R*P'. This form is positive
+# semidefinite also in the presence of rounding errors, in contrast to R - G*G'
+@inline _project(J, G, U, V) = J - (J*(G/U'))*V'
+
 @inline function _directional_propagate(f, Ajac, x, R, G, U, V, W, u, p, t)
     Y = map(xi -> f(xi, u, p, t), _directional_points(x, G, sqrt(W.W)))
     m, S = _directional_moments(Y, W)
     if size(G, 1) > size(G, 2)
         J = get_mat(Ajac, x, u, p, t)
-        # The covariance conditioned on V'x is P*R*P' with P = I - R*V*inv(V'*R*V)*V'. This form is positive semidefinite
-        # also in the presence of rounding errors, in contrast to R - G*G'
-        JP = J - (J*(G/U'))*V'
+        JP = _project(J, G, U, V)
         S = S + JP*R*JP'
     end
     m, S
@@ -207,6 +209,73 @@ end
     ASxd = A*(G*_symmetric_differences(D, G)')*(W.wci*s) # A*cov(x, d)
     M = (ASxd + B*Sdd/2)*B'
     _affine_part(f, A, x, u, p, t) + B*d, A*R*A' + M + M'
+end
+
+"""
+    DirectionalMeasurementModel(measurement, R2; ny, V, Cjac = nothing, weight_params = TrivialParams())
+
+Measurement model ``y = g(x, u, p, t) + e, \\; e \\sim \\mathcal{N}(0, R_2)`` for functions ``g`` that are nonlinear only along a few directions of the state space, i.e., functions of the form
+```math
+g(x, u, p, t) = C x + g_n(V^T x, u, p, t)
+```
+The measurement update uses `2nxn + 1` sigma points, where `nxn` is the number of columns of `V`, and propagates the remaining covariance with the Jacobian of ``g``, in the same way as the prediction of the [`DirectionalMUKF`](@ref). The model can be used with any Kalman-type filter that represents the covariance matrix by itself, i.e., not with the square-root filters.
+
+# Arguments
+- `measurement`: The out-of-place measurement function ``g`` of the full state, `measurement(x, u, p, t)`.
+- `R2`: Covariance matrix of the measurement noise, or a function `(x, u, p, t) -> R2`.
+- `ny`: Number of outputs.
+- `V`: Matrix of size `nx × nxn` with linearly independent columns, or a function `(x, u, p, t) -> V` that is evaluated at the mean of the state estimate. The directions are those that enter the measurement function nonlinearly, they are in general different from the directions of the dynamics.
+- `Cjac`: Jacobian of `measurement` with respect to the state, a function `(x, u, p, t) -> C`, or a matrix. It is only used along directions orthogonal to the columns of `V`, terms that depend on `V'x` may thus be omitted. The default is to use ForwardDiff.
+- `weight_params`: Unscented-transform parameters, see the extended help of [`DirectionalMUKF`](@ref) for the choice when `nxn` is small.
+"""
+struct DirectionalMeasurementModel{MT,RT,VT,CJ,WP} <: AbstractMeasurementModel
+    measurement::MT
+    R2::RT
+    ny::Int
+    V::VT
+    Cjac::CJ
+    weight_params::WP
+end
+
+function DirectionalMeasurementModel(measurement, R2; ny::Int, V, Cjac = nothing, weight_params = TrivialParams())
+    has_ip(measurement) && !has_oop(measurement) && throw(ArgumentError("DirectionalMeasurementModel requires an out-of-place measurement function g(x, u, p, t)."))
+    if Cjac === nothing
+        Cjac = DefaultJacobian((x, u, p, t) -> ForwardDiff.jacobian(x -> measurement(x, u, p, t), x))
+    end
+    DirectionalMeasurementModel(measurement, R2, ny, V, Cjac, weight_params)
+end
+
+isinplace(::DirectionalMeasurementModel) = false
+has_oop(::DirectionalMeasurementModel) = true
+
+function output_moments(kf, model::DirectionalMeasurementModel, u, p, t, R2)
+    (; x, R) = kf
+    V = get_mat(model.V, x, u, p, t)
+    G, U = _directional_factor(R, V, kf.t)
+    W = UKFWeights(model.weight_params, size(V, 2), eltype(x))
+    s = sqrt(W.W)
+    Y = map(xi -> model.measurement(xi, u, p, t), _directional_points(x, G, s))
+    ŷ, S = _directional_moments(Y, W)
+    Pxy = G*_symmetric_differences(Y, G)'*(W.wci*s)
+    if size(G, 1) > size(G, 2)
+        CP = _project(get_mat(model.Cjac, x, u, p, t), G, U, V)
+        RCP = R*CP'
+        S = S + CP*RCP
+        Pxy = Pxy + RCP
+    end
+    ŷ, symmetrize(S) + R2, Pxy
+end
+
+function correct!(kf::AbstractKalmanFilter, model::DirectionalMeasurementModel, u, y, p = parameters(kf), t::Real = index(kf)*kf.Ts; R2 = get_mat(model.R2, kf.x, u, p, t))
+    ŷ, S, Pxy = output_moments(kf, model, u, p, t, R2)
+    e = y - ŷ
+    Sᵪ = cholesky(Symmetric(S); check = false)
+    issuccess(Sᵪ) || throw_factorization_failure(Sᵪ, "innovation covariance", kf.t, "S", S)
+    K = Pxy/Sᵪ
+    kf.x += K*e
+    RmKSKT!(kf, K, S)
+    ll = extended_logpdf(SimpleMvNormal(PDMat(S, Sᵪ)), e)
+    (; ll, e, S, Sᵪ, K)
 end
 
 function predict!(kf::DirectionalMUKF, u, p = parameters(kf), t::Real = index(kf)*kf.Ts; R1 = get_mat(kf.R1, kf.x, u, p, t))

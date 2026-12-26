@@ -9,7 +9,7 @@ export MUKF, LinearizedDynamics
 export DirectionalMUKF, PartiallyLinearDynamics
 export ReactantParticleFilter, randn_noise
 export UIKalmanFilter, FilterPosDefException
-export LinearMeasurementModel, EKFMeasurementModel, IEKFMeasurementModel, UKFMeasurementModel, CompositeMeasurementModel, QuantizedMeasurementModel
+export LinearMeasurementModel, EKFMeasurementModel, IEKFMeasurementModel, UKFMeasurementModel, CompositeMeasurementModel, QuantizedMeasurementModel, DirectionalMeasurementModel
 export KalmanFilteringSolution, KalmanSmoothingSolution, ParticleFilteringSolution
 export loglik_residuals!
 export FFBSi, GenealogySmoother, ParticleGibbsSmoother
