@@ -9,13 +9,13 @@ const Ts = 0.2
 eye(n) = SMatrix{n,n}(1.0I)
 # The nonlinearity depends on x[1] + k*x[3], where k depends on the input, and on x[2]
 direction(u) = 0.5 + 0.1u[1]
-h(x, u, p, t) = SA[sin(x[1] + direction(u)*x[3])*(1 + x[2]^2)]
+d(x, u, p, t) = SA[sin(x[1] + direction(u)*x[3])*(1 + x[2]^2)]
 A(x, u, p, t) = SA[0.9 0.1 0.05u[1] 0; 0 0.8 0 0; 0 0 0.95 0; 0.2 0 0 0.9]
 const B = SA[0.3; 0.1; 0.0; 0.2;;]
 const c = SA[0.1, 0, 0, -0.1]
 V(x, u, p, t) = SA[1 0; 0 1; direction(u) 0; 0 0]
-pld = PartiallyLinearDynamics(A, B, h, c)
-f(x, u, p, t) = A(x, u, p, t)*x + c + B*h(x, u, p, t)
+pld = PartiallyLinearDynamics(A, B, d, c)
+f(x, u, p, t) = A(x, u, p, t)*x + c + B*d(x, u, p, t)
 const C = SA[1.0 0 0 0; 0 0 0 1]
 const R1 = SMatrix{4,4}(Diagonal(SA[0.01, 0.02, 0.001, 0.01]))
 const R2 = 0.05*eye(2)
@@ -34,7 +34,7 @@ same(a, b; tol = 1e-9) = isapprox(a.ll, b.ll; rtol = tol) && isapprox(a.xt, b.xt
 
 @testset "PartiallyLinearDynamics" begin
     @test pld(x[3], u[3], nothing, 0) ≈ f(x[3], u[3], nothing, 0)
-    @test PartiallyLinearDynamics(eye(4), B, h)(x[3], u[3], nothing, 0) ≈ x[3] + B*h(x[3], u[3], nothing, 0)
+    @test PartiallyLinearDynamics(eye(4), B, d)(x[3], u[3], nothing, 0) ≈ x[3] + B*d(x[3], u[3], nothing, 0)
     @test same(forward_trajectory(kf, u, y), forward_trajectory(kfp, u, y))
 end
 
@@ -96,7 +96,7 @@ end
     @test dkf.R isa Matrix
     yv = Vector.(y)
     @test same(forward_trajectory(kf, u, y), forward_trajectory(dkf, u, yv))
-    dkfp = DirectionalMUKF(; dynamics = PartiallyLinearDynamics((args...) -> Matrix(A(args...)), Matrix(B), (args...) -> Vector(h(args...)), Vector(c)), V = dkf.V,
+    dkfp = DirectionalMUKF(; dynamics = PartiallyLinearDynamics((args...) -> Matrix(A(args...)), Matrix(B), (args...) -> Vector(d(args...)), Vector(c)), V = dkf.V,
         measurement_model = dkf.measurement_model, R1 = dkf.R1, d0 = dkf.d0, nu = 1, Ts)
     @test same(forward_trajectory(kf, u, y), forward_trajectory(dkfp, u, yv))
 end

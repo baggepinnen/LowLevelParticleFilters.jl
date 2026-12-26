@@ -51,8 +51,9 @@ nu = 3   # Control inputs: [Fx, Fy, Fz] (thrust forces)
 ny = 6   # Measurements: [x, y, z, vx, vy, vz] (GPS + velocity)
 
 # Physical constants
-g = 9.81    # Gravity (m/s²)
-Ts = 0.02   # Sample time
+# Constants for performance, since they are used in the dynamics
+const g = 9.81    # Gravity (m/s²)
+const Ts = 0.02   # Sample time
 
 nothing # hide
 ```
@@ -491,40 +492,37 @@ The variables that give rise to the quadratic term can be moved to the nonlinear
 The number of nonlinear directions can be reduced to four, while retaining second-order accuracy, if the discretization is adapted to the structure of the model. Consider the splitting method that applies half of the thrust and gravity impulse, the exact solution of the differential equation ``\dot v = -\varphi v |v|`` for the drag, and the second half of the impulse,
 ```math
 \begin{aligned}
-w &= v_k + \frac{T_s}{2} (\theta F - g e_z) \\
-v_{k+1} &= w + \delta(w, \varphi) + \frac{T_s}{2} (\theta F - g e_z), \quad \delta(w, \varphi) = -\frac{T_s \varphi w |w|}{1 + T_s \varphi |w|} \\
+\tilde v_k &= v_k + \frac{T_s}{2} (\theta F - g e_z) \\
+v_{k+1} &= \tilde v_k + \delta(\tilde v_k, \varphi) + \frac{T_s}{2} (\theta F - g e_z), \quad \delta(\tilde v, \varphi) = -\frac{T_s \varphi \tilde v |\tilde v|}{1 + T_s \varphi |\tilde v|} \\
 p_{k+1} &= p_k + \frac{T_s}{2} (v_k + v_{k+1})
 \end{aligned}
 ```
-where the operations in ``\delta`` are elementwise. The method is of second order, and the only nonlinear function is ``\delta``, which depends on ``v`` and ``\theta`` through the sum ``v + \frac{T_s}{2} F \theta`` only. The dynamics are thus nonlinear in four directions: the three components of this sum, and ``\varphi``. No partitioning of the state variables has this property, since both ``v`` and ``\theta`` influence the nonlinearity. The [`DirectionalMUKF`](@ref) accepts directions that are linear combinations of state variables, as columns of a matrix ``V``, here a function of the input ``F``.
+where the operations in ``\delta`` are elementwise. The method is of second order, and the only nonlinear function is ``\delta``, which depends on ``v`` and ``\theta`` through the sum ``v + \frac{T_s}{2} F \theta`` only. The dynamics are thus nonlinear in four directions: the three components of this sum, and ``\varphi``, i.e., ``x^n = [v + \frac{T_s}{2} F \theta; \varphi]`` and `nxn = 4`. No partitioning of the state variables has this property, since both ``v`` and ``\theta`` influence the nonlinearity. The [`DirectionalMUKF`](@ref) accepts directions that are linear combinations of state variables, as columns of a matrix ``V`` of size `nx × nxn` such that ``x^n = V^T x``, here a function of the input ``F``.
 
-The dynamics have the form ``x_{k+1} = A(u) x_k + c + B \delta(x_k, u_k)``, represented by a [`PartiallyLinearDynamics`](@ref). The filter then propagates sigma points through ``\delta`` only. The measurement is linear, and the exact measurement update is obtained with a [`LinearMeasurementModel`](@ref).
+The dynamics have the form ``x_{k+1} = A(u_k) x_k + c + B d(x_k, u_k)``, where ``d`` is the velocity increment ``\delta`` caused by the drag, represented by a [`PartiallyLinearDynamics`](@ref). The filter then propagates sigma points through ``d`` only. The measurement is linear, and the exact measurement update is obtained with a [`LinearMeasurementModel`](@ref).
 
 ```@example mukfparam
-const gravity = 9.81 # Global variables used in the dynamics are constant for performance
-const h = 0.02       # Equal to Ts
-
 function drag_increment(x, u, p, t)
-    w = x[SA[1, 2, 3]] + h/2 * (x[7]*u - SA[0, 0, gravity]) # Velocity after the first half of the impulse
+    v_half = x[SA[1, 2, 3]] + Ts/2 * (x[7]*u - SA[0, 0, g]) # Velocity after the first half of the impulse
     φ = x[8]
-    @. -h*φ*w*abs(w) / (1 + h*φ*abs(w))
+    @. -Ts*φ*v_half*abs(v_half) / (1 + Ts*φ*abs(v_half))
 end
 
 A_splitting(x, u, p, t) = SA[
-    1 0 0 0 0 0 h*u[1] 0
-    0 1 0 0 0 0 h*u[2] 0
-    0 0 1 0 0 0 h*u[3] 0
-    h 0 0 1 0 0 h^2/2*u[1] 0
-    0 h 0 0 1 0 h^2/2*u[2] 0
-    0 0 h 0 0 1 h^2/2*u[3] 0
+    1 0 0 0 0 0 Ts*u[1] 0
+    0 1 0 0 0 0 Ts*u[2] 0
+    0 0 1 0 0 0 Ts*u[3] 0
+    Ts 0 0 1 0 0 Ts^2/2*u[1] 0
+    0 Ts 0 0 1 0 Ts^2/2*u[2] 0
+    0 0 Ts 0 0 1 Ts^2/2*u[3] 0
     0 0 0 0 0 0 1 0
     0 0 0 0 0 0 0 1
 ]
-c_splitting = SA[0, 0, -gravity*h, 0, 0, -gravity*h^2/2, 0, 0]
-B_splitting = [SMatrix{3, 3}(1.0I); h/2 * SMatrix{3, 3}(1.0I); @SMatrix(zeros(2, 3))]
+c_splitting = SA[0, 0, -g*Ts, 0, 0, -g*Ts^2/2, 0, 0]
+B_splitting = [SMatrix{3, 3}(1.0I); Ts/2 * SMatrix{3, 3}(1.0I); @SMatrix(zeros(2, 3))]
 splitting_dynamics = PartiallyLinearDynamics(A_splitting, B_splitting, drag_increment, c_splitting)
 
-# Directions v + h/2*F*θ (three components) and φ
+# Directions v + Ts/2*F*θ (three components) and φ
 V_splitting(x, u, p, t) = SA[
     1 0 0 0
     0 1 0 0
@@ -532,7 +530,7 @@ V_splitting(x, u, p, t) = SA[
     0 0 0 0
     0 0 0 0
     0 0 0 0
-    h/2*u[1] h/2*u[2] h/2*u[3] 0
+    Ts/2*u[1] Ts/2*u[2] Ts/2*u[3] 0
     0 0 0 1
 ]
 

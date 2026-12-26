@@ -1,35 +1,35 @@
 """
-    PartiallyLinearDynamics(A, B, h, c = 0)
+    PartiallyLinearDynamics(A, B, d, c = 0)
 
 Discrete-time dynamics on the form
 ```math
-x_{t+1} = A x_t + c + B h(x_t, u_t, p, t)
+x_{t+1} = A x_t + c + B d(x_t, u_t, p, t)
 ```
-where only the vector-valued function ``h`` is nonlinear. When used in a [`DirectionalMUKF`](@ref), sigma points are propagated through ``h`` only, which reduces the computational cost when the output dimension of ``h`` is smaller than the state dimension.
+where only the vector-valued function ``d`` is nonlinear. When used in a [`DirectionalMUKF`](@ref), sigma points are propagated through ``d`` only, which reduces the computational cost when the output dimension of ``d`` is smaller than the state dimension.
 
-`A`, `B` and `c` are arrays or functions of `(x, u, p, t)`. Functions are evaluated once per time step at the mean of the state estimate and may depend on `u, p, t`, but must not depend on `x`, since all nonlinear dependence on the state is represented by `h`. The effect of a control input is included in `c` or `h`.
+`A`, `B` and `c` are arrays or functions of `(x, u, p, t)`. Functions are evaluated once per time step at the mean of the state estimate and may depend on `u, p, t`, but must not depend on `x`, since all nonlinear dependence on the state is represented by `d`. The effect of a control input is included in `c` or `d`.
 
 The object is callable, `dynamics(x, u, p, t)` returns the next state.
 """
-struct PartiallyLinearDynamics{AT,BT,HT,CT}
+struct PartiallyLinearDynamics{AT,BT,DT,CT}
     A::AT
     B::BT
-    h::HT
+    d::DT
     c::CT
 end
-PartiallyLinearDynamics(A, B, h) = PartiallyLinearDynamics(A, B, h, 0)
+PartiallyLinearDynamics(A, B, d) = PartiallyLinearDynamics(A, B, d, 0)
 
 @inline _array_or_call(a::Union{Number, AbstractArray}, x, u, p, t) = a
 @inline _array_or_call(a, x, u, p, t) = a(x, u, p, t)
 
-@inline function _affine_part(d::PartiallyLinearDynamics, A, x, u, p, t)
-    A*x .+ _array_or_call(d.c, x, u, p, t)
+@inline function _affine_part(f::PartiallyLinearDynamics, A, x, u, p, t)
+    A*x .+ _array_or_call(f.c, x, u, p, t)
 end
 
-@inline function (d::PartiallyLinearDynamics)(x, u, p, t)
-    A = get_mat(d.A, x, u, p, t)
-    B = get_mat(d.B, x, u, p, t)
-    _affine_part(d, A, x, u, p, t) .+ B*d.h(x, u, p, t)
+@inline function (f::PartiallyLinearDynamics)(x, u, p, t)
+    A = get_mat(f.A, x, u, p, t)
+    B = get_mat(f.B, x, u, p, t)
+    _affine_part(f, A, x, u, p, t) .+ B*f.d(x, u, p, t)
 end
 
 """
@@ -42,12 +42,12 @@ Marginalized Unscented Kalman Filter for dynamics that are nonlinear only along 
 
 The dynamics is assumed to have the form
 ```math
-x_{t+1} = A x_t + h(V^T x_t, u_t, p, t) + w_t, \\quad w_t \\sim \\mathcal{N}(0, R_1)
+x_{t+1} = A x_t + d(x_t^n, u_t, p, t) + w_t, \\quad x_t^n = V^T x_t, \\quad w_t \\sim \\mathcal{N}(0, R_1)
 ```
-where ``V`` has size ``n_x \\times r`` with linearly independent columns. The filter uses ``2r+1`` sigma points, spread along the ``r`` directions in which the uncertainty of ``V^T x`` affects the state, and propagates the remaining covariance with the Jacobian of the dynamics. The propagation is equivalent to that of an [`MUKF`](@ref) after a change of coordinates in which ``V^T x`` constitutes the nonlinear substate, but the state is never transformed. Compared to the [`MUKF`](@ref)
+where the matrix `V` has size `nx × nxn` with linearly independent columns. As in the [`MUKF`](@ref), ``x^n`` is the part of the state that enters nonlinearly and `nxn` is its dimension, but here ``x^n`` may consist of linear combinations of state variables. The filter uses `2nxn + 1` sigma points, spread along the `nxn` directions in which the uncertainty of ``x^n`` affects the state, and propagates the remaining covariance with the Jacobian of the dynamics. The propagation is equivalent to that of an [`MUKF`](@ref) after a change of coordinates in which ``x^n = V^T x`` constitutes the nonlinear substate, but the state is never transformed. Compared to the [`MUKF`](@ref)
 - The nonlinear directions may be linear combinations of state variables.
 - The nonlinear directions may vary with time and with the input.
-- One matrix ``A`` is shared by all sigma points, i.e., ``A`` must not depend on ``V^T x``. If the dynamics do not satisfy this assumption, the propagation of the covariance not represented by the sigma points is based on a linearization around the mean, as in an [`ExtendedKalmanFilter`](@ref).
+- One matrix ``A`` is shared by all sigma points, i.e., ``A`` must not depend on ``x^n``. If the dynamics do not satisfy this assumption, the propagation of the covariance not represented by the sigma points is based on a linearization around the mean, as in an [`ExtendedKalmanFilter`](@ref).
 
 # Arguments
 - `dynamics`: The discrete-time dynamics `x⁺ = f(x, u, p, t)` of the full state, which must be out-of-place, or a [`PartiallyLinearDynamics`](@ref). The latter avoids the computation of a Jacobian and propagates only the nonlinear part through the sigma points.
@@ -58,8 +58,8 @@ where ``V`` has size ``n_x \\times r`` with linearly independent columns. The fi
 - `nu`: Number of inputs.
 - `Ts`: Sample interval.
 - `p`: Parameters.
-- `weight_params`: Unscented-transform parameters. The dimension of the sigma points is `r`, which affects the default choice [`TrivialParams`](@ref), see the extended help.
-- `Ajac`: Jacobian of `dynamics` with respect to the state, a function `(x, u, p, t) -> A`, or a matrix. It is only used along directions orthogonal to the columns of `V`, terms that depend on `V'x` may thus be omitted. The default is to use ForwardDiff. Must be omitted for [`PartiallyLinearDynamics`](@ref).
+- `weight_params`: Unscented-transform parameters. The dimension of the sigma points is `nxn`, which affects the default choice [`TrivialParams`](@ref), see the extended help.
+- `Ajac`: Jacobian of `dynamics` with respect to the state, a function `(x, u, p, t) -> A`, or a matrix. It is only used along directions orthogonal to the columns of `V`, terms that depend on `xn = V'x` may thus be omitted. The default is to use ForwardDiff. Must be omitted for [`PartiallyLinearDynamics`](@ref).
 - `names`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals.
 
 For maximum performance, let `d0`, `R1`, `V` and the output of `dynamics` be static arrays.
@@ -68,10 +68,10 @@ Smoothing is not supported. A cross-covariance `R12` in the measurement model is
 
 # Extended help
 ## Selection of the directions
-A direction ``d`` can be excluded from ``V`` if the Jacobian of the dynamics times ``d`` is the same for all values of the state, with `u, p, t` fixed. If `Js` is a vector of Jacobians evaluated at many randomly sampled states for the same `u, p, t`, the directions that enter nonlinearly can be estimated by the right singular vectors, with singular values larger than the rounding errors, of the matrix `reduce(vcat, [J - Js[1] for J in Js[2:end]])`. Too few samples, or samples confined to a region in which the dynamics are linear, result in missing directions. Repeat the calculation for several inputs, since the directions may depend on `u, p, t`. The discretization affects the result, since the stages of a Runge-Kutta method evaluate the nonlinearity at states that depend on additional state variables.
+A direction ``v`` can be excluded from ``V`` if the Jacobian of the dynamics times ``v`` is the same for all values of the state, with `u, p, t` fixed. If `Js` is a vector of Jacobians evaluated at many randomly sampled states for the same `u, p, t`, the directions that enter nonlinearly can be estimated by the right singular vectors, with singular values larger than the rounding errors, of the matrix `reduce(vcat, [J - Js[1] for J in Js[2:end]])`. Too few samples, or samples confined to a region in which the dynamics are linear, result in missing directions. Repeat the calculation for several inputs, since the directions may depend on `u, p, t`. The discretization affects the result, since the stages of a Runge-Kutta method evaluate the nonlinearity at states that depend on additional state variables.
 
 ## Choice of weights
-With [`TrivialParams`](@ref), the unscented transform estimates the mean of ``\\xi^2, \\xi \\sim \\mathcal{N}(0, 1)`` as ``2r/(2r+1)``. The error increases when ``r`` is reduced, for ``r = 1`` the estimate is 2/3. For ``r \\leq 3``, the parameters `MerweParams(α = 1.0, β = 0.0, κ = 3.0 - r)` correspond to the exact second and fourth moments of ``\\xi`` along each direction in which the sigma points are placed.
+With [`TrivialParams`](@ref), the unscented transform estimates the mean of ``\\xi^2, \\xi \\sim \\mathcal{N}(0, 1)`` as `2nxn/(2nxn + 1)`. The error increases when `nxn` is reduced, for `nxn = 1` the estimate is 2/3. For `nxn ≤ 3`, the parameters `MerweParams(α = 1.0, β = 0.0, κ = 3.0 - nxn)` correspond to the exact second and fourth moments of ``\\xi`` along each direction in which the sigma points are placed.
 
 The matrix `V'*R*V` must be positive definite, where `R` is the covariance of the state. The sigma points depend on the choice of basis: two matrices `V` that span the same directions may result in different estimates for a nonlinear function.
 
@@ -152,21 +152,21 @@ function Base.getproperty(kf::DirectionalMUKF, s::Symbol)
 end
 
 # Center point followed by m + s*G[:, j] and m - s*G[:, j], as a tuple for static arrays and as a vector otherwise
-@inline function _directional_points(m, G::SMatrix{<:Any,r}, s) where r
-    ntuple(Val(2r + 1)) do i
-        i == 1 ? m : i <= r + 1 ? m + s*G[:, i-1] : m - s*G[:, i-1-r]
+@inline function _directional_points(m, G::SMatrix{<:Any,nxn}, s) where nxn
+    ntuple(Val(2nxn + 1)) do i
+        i == 1 ? m : i <= nxn + 1 ? m + s*G[:, i-1] : m - s*G[:, i-1-nxn]
     end
 end
 function _directional_points(m, G, s)
-    r = size(G, 2)
-    [i == 1 ? m : i <= r + 1 ? m + s*G[:, i-1] : m - s*G[:, i-1-r] for i in 1:2r+1]
+    nxn = size(G, 2)
+    [i == 1 ? m : i <= nxn + 1 ? m + s*G[:, i-1] : m - s*G[:, i-1-nxn] for i in 1:2nxn+1]
 end
 
 @inline _outer_points(Y::Tuple) = Base.tail(Y)
 _outer_points(Y::AbstractVector) = @view Y[2:end]
 
-@inline _symmetric_differences(Y::Tuple, ::SMatrix{<:Any,r}) where r = hcat(ntuple(i -> Y[1+i] - Y[1+r+i], Val(r))...)
-_symmetric_differences(Y, G) = (r = size(G, 2); reduce(hcat, [Y[1+i] - Y[1+r+i] for i in 1:r]))
+@inline _symmetric_differences(Y::Tuple, ::SMatrix{<:Any,nxn}) where nxn = hcat(ntuple(i -> Y[1+i] - Y[1+nxn+i], Val(nxn))...)
+_symmetric_differences(Y, G) = (nxn = size(G, 2); reduce(hcat, [Y[1+i] - Y[1+nxn+i] for i in 1:nxn]))
 
 # Weighted mean and covariance of the propagated points. The mean is computed from deviations from the center point,
 # which avoids the cancellation of large terms when the spread is small
@@ -202,11 +202,11 @@ end
     A = get_mat(f.A, x, u, p, t)
     B = get_mat(f.B, x, u, p, t)
     s = sqrt(W.W)
-    H = map(xi -> f.h(xi, u, p, t), _directional_points(x, G, s))
-    h, Shh = _directional_moments(H, W)
-    ASxh = A*(G*_symmetric_differences(H, G)')*(W.wci*s) # A*cov(x, h)
-    M = (ASxh + B*Shh/2)*B'
-    _affine_part(f, A, x, u, p, t) + B*h, A*R*A' + M + M'
+    D = map(xi -> f.d(xi, u, p, t), _directional_points(x, G, s))
+    d, Sdd = _directional_moments(D, W)
+    ASxd = A*(G*_symmetric_differences(D, G)')*(W.wci*s) # A*cov(x, d)
+    M = (ASxd + B*Sdd/2)*B'
+    _affine_part(f, A, x, u, p, t) + B*d, A*R*A' + M + M'
 end
 
 function predict!(kf::DirectionalMUKF, u, p = parameters(kf), t::Real = index(kf)*kf.Ts; R1 = get_mat(kf.R1, kf.x, u, p, t))
