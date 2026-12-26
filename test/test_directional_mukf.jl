@@ -226,6 +226,16 @@ end
     @test measure(kfp, u[1], y[1]) == 0
 end
 
+@testset "Type inference" begin
+    construct(dynamics, V, measurement_model, R1, d0) = DirectionalMUKF(; dynamics, V, measurement_model, R1, d0, nu = 1)
+    @test (@inferred construct(pld, V, mm, R1, d0)) isa DirectionalMUKF
+    construct_noise(dynamics, V, measurement_model, R1, d0) = DirectionalMUKF(; dynamics, V, measurement_model, R1, d0, nu = 1, augmented_dynamics = true)
+    @test (@inferred construct_noise((x, u, p, t, w) -> f(x, u, p, t) .+ w, eye(5), mm, SA[0.1;;], d0)) isa DirectionalMUKF
+    # A PartiallyLinearDynamics is not classified as a function that operates in place
+    ekf = ExtendedKalmanFilter(KalmanFilter(eye(4), zeros(SMatrix{4,1}), eye(4), 0, R1, R0, d0), f, PartiallyLinearDynamics(eye(4), B, (x, u, p, t) -> SA[0.0]))
+    @test correct!(ekf, u[1], d0.μ + SA[1.0, 0, 0, 0], nothing, 0.0).e ≈ SA[1.0, 0, 0, 0]
+end
+
 @testset "Noise as an argument of the dynamics" begin
     # The noise w[1] enters nonlinearly, together with x[1] + k*x[3], and w[2] enters linearly
     dw(x, u, p, t, w) = SA[sin(x[1] + direction(u)*x[3] + 0.5w[1])*(1 + x[2]^2)]
@@ -290,6 +300,15 @@ end
     measure(kf, u, y) = (step!(kf, u, y); @allocated step!(kf, u, y))
     @test measure(full, u[1], yw[1]) == 0
     @test measure(part, u[1], yw[1]) == 0
+
+    # The mean of the noise is not shared with the output of a simulation, and time-varying covariances determine the noise dimension
+    noise_only = DirectionalMUKF(; dynamics = (x, u, p, t, w) -> w, V = [0.0; 1.0;;], measurement_model = LinearMeasurementModel([1.0;;], 0, [1.0;;]), R1 = [1.0;;;], d0 = SimpleMvNormal([0.0], [1.0;;]), nu = 0, augmented_dynamics = true)
+    @test noise_only.nw == 1
+    x0, _, _ = simulate(noise_only, [Float64[] for _ in 1:3]; dynamics_noise = false)
+    x0[2][1] = 7
+    reset!(noise_only)
+    @test predict!(noise_only, Float64[]) === nothing
+    @test noise_only.x == [0]
 
     @test_throws ArgumentError DirectionalMUKF(; dynamics = pldw, V, measurement_model = mm, common...) # Bw without augmented dynamics
     @test_throws ArgumentError DirectionalMUKF(; dynamics = fw, V = Vw, aug..., R1 = (x, u, p, t) -> Rw) # nw missing

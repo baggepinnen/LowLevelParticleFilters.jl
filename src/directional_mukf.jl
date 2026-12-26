@@ -7,7 +7,7 @@ x_{t+1} = A x_t + c + B d(x_t, u_t, p, t)
 ```
 where only the vector-valued function ``d`` is nonlinear. When used in a [`DirectionalMUKF`](@ref), sigma points are propagated through ``d`` only, which reduces the computational cost when the output dimension of ``d`` is smaller than the state dimension.
 
-`A`, `B` and `c` are arrays or functions of `(x, u, p, t)`. Functions are evaluated once per time step at the mean of the state estimate and may depend on `u, p, t`, but must not depend on `x`, since all nonlinear dependence on the state is represented by `d`. The effect of a control input is included in `c` or `d`.
+`A`, `B`, `c` and `Bw` (see below) are arrays or functions of `(x, u, p, t)`. Functions are evaluated once per time step at the mean of the state estimate and may depend on `u, p, t`, but must not depend on `x`, since all nonlinear dependence on the state is represented by `d`. The effect of a control input is included in `c` or `d`.
 
 The object is callable, `dynamics(x, u, p, t)` returns the next state.
 
@@ -16,7 +16,10 @@ When used in a [`DirectionalMUKF`](@ref) with `augmented_dynamics = true`, the n
 ```math
 x_{t+1} = A x_t + c + B_w w_t + B d(x_t, u_t, p, t, w_t)
 ```
-where `Bw` is an array or a function of `(x, u, p, t)`. Omit `Bw` if the noise enters through `d` only. `dynamics(x, u, p, t, w)` returns the next state.
+A noise input matrix that depends on `x` must be included in `d`. Omit `Bw` if the noise enters through `d` only. `dynamics(x, u, p, t, w)` returns the next state.
+
+# Numerical accuracy
+The covariances of the affine part and of ``B d``, and their cross-covariance, are computed separately and added. If the two parts nearly cancel each other, the rounding errors are large compared to the result, in particular with `Float32`. Pass the complete dynamics as a function to the filter in this case.
 """
 struct PartiallyLinearDynamics{AT,BT,DT,CT,BWT}
     A::AT
@@ -26,6 +29,8 @@ struct PartiallyLinearDynamics{AT,BT,DT,CT,BWT}
     Bw::BWT
 end
 PartiallyLinearDynamics(A, B, d, c = 0; Bw = nothing) = PartiallyLinearDynamics(A, B, d, c, Bw)
+has_ip(::PartiallyLinearDynamics) = false # The method with five arguments has a noise input
+has_oop(::PartiallyLinearDynamics) = true
 
 @inline _array_or_call(a::Union{Number, AbstractArray}, x, u, p, t) = a
 @inline _array_or_call(a, x, u, p, t) = a(x, u, p, t)
@@ -88,10 +93,11 @@ With `augmented_dynamics = true`, the noise enters through the dynamics function
 - `V` has size `(nx + nw) × nxn`, and the directions refer to the vector `z = [x; w]`, i.e., `xn = V'z`. Noise inputs that enter linearly require no directions.
 - `Ajac(x, u, p, t)`, if provided, returns the Jacobian of `dynamics` with respect to `z`, of size `nx × (nx + nw)`, evaluated at `w = 0`.
 - `V'*blockdiag(R, R1)*V` must be positive definite.
+- A cross-covariance `R12` in the measurement model refers to the contribution of the noise to the state ``x_{t+1}``, not to ``w``.
 
 # Extended help
 ## Selection of the directions
-A direction ``v`` can be excluded from ``V`` if the Jacobian of the dynamics times ``v`` is the same for all values of the state, with `u, p, t` fixed. If `Js` is a vector of Jacobians evaluated at many randomly sampled states for the same `u, p, t`, the directions that enter nonlinearly can be estimated by the right singular vectors, with singular values larger than the rounding errors, of the matrix `reduce(vcat, [J - Js[1] for J in Js[2:end]])`. Too few samples, or samples confined to a region in which the dynamics are linear, result in missing directions. Repeat the calculation for several inputs, since the directions may depend on `u, p, t`. The discretization affects the result, since the stages of a Runge-Kutta method evaluate the nonlinearity at states that depend on additional state variables.
+A direction ``v`` can be excluded from ``V`` if the Jacobian of the dynamics times ``v`` is the same for all values of the state, with `u, p, t` fixed. If `Js` is a vector of Jacobians evaluated at many randomly sampled states for the same `u, p, t`, the directions that enter nonlinearly can be estimated by the right singular vectors, with singular values larger than the rounding errors, of the matrix `reduce(vcat, [J - Js[1] for J in Js[2:end]])`. Too few samples, or samples confined to a region in which the dynamics are linear, result in missing directions. Repeat the calculation for several inputs, since the directions may depend on `u, p, t`. With `augmented_dynamics = true`, the Jacobians are taken with respect to `[x; w]`, and both `x` and `w` must be sampled. The discretization affects the result, since the stages of a Runge-Kutta method evaluate the nonlinearity at states that depend on additional state variables.
 
 ## Choice of weights
 With [`TrivialParams`](@ref), the unscented transform estimates the mean of ``\\xi^2, \\xi \\sim \\mathcal{N}(0, 1)`` as `2nxn/(2nxn + 1)`. The error increases when `nxn` is reduced, for `nxn = 1` the estimate is 2/3. For `nxn ≤ 3`, the parameters `MerweParams(α = 1.0, β = 0.0, κ = 3.0 - nxn)` correspond to the exact second and fourth moments of ``\\xi`` along each direction in which the sigma points are placed.
@@ -130,7 +136,7 @@ mutable struct DirectionalMUKF{DT,VT,JT,MMT,R1T,D0T,XT,RT,TS,P,WP,W0} <: Abstrac
     w0::W0 # Mean of the noise input, nothing for additive noise
 end
 
-function DirectionalMUKF(;
+Base.@constprop :aggressive function DirectionalMUKF(;
     dynamics,
     V,
     measurement_model::AbstractMeasurementModel,
@@ -148,7 +154,7 @@ function DirectionalMUKF(;
     nx = length(d0)
     if augmented_dynamics
         if nw === nothing
-            R1 isa AbstractMatrix || throw(ArgumentError("The keyword argument nw is required when augmented_dynamics = true and R1 is not a matrix."))
+            R1 isa AbstractArray || throw(ArgumentError("The keyword argument nw is required when augmented_dynamics = true and R1 is not an array."))
             nw = size(R1, 1)
         end
         R1 isa AbstractMatrix && size(R1) != (nw, nw) && throw(ArgumentError("R1 must have size ($nw, $nw), got $(size(R1))."))
@@ -396,7 +402,7 @@ measurement(kf::DirectionalMUKF) = measurement(kf.measurement_model)
 
 function sample_state(kf::DirectionalMUKF, x, u, p = parameters(kf), t = index(kf)*kf.Ts; noise = true)
     if kf.w0 !== nothing
-        w = noise ? rand(SimpleMvNormal(get_mat(kf.R1, x, u, p, t))) : kf.w0
+        w = noise ? rand(SimpleMvNormal(get_mat(kf.R1, x, u, p, t))) : copy(kf.w0)
         return kf.dynamics(x, u, p, t, w)
     end
     xp = kf.dynamics(x, u, p, t)
