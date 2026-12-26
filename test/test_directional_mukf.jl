@@ -226,6 +226,76 @@ end
     @test measure(kfp, u[1], y[1]) == 0
 end
 
+@testset "Noise as an argument of the dynamics" begin
+    # The noise w[1] enters nonlinearly, together with x[1] + k*x[3], and w[2] enters linearly
+    dw(x, u, p, t, w) = SA[sin(x[1] + direction(u)*x[3] + 0.5w[1])*(1 + x[2]^2)]
+    Bw = SA[0.1 0; 0 0.2; 0 0; 0.3 1.0]
+    fw(x, u, p, t, w) = A(x, u, p, t)*x + c + Bw*w + B*dw(x, u, p, t, w)
+    pldw = PartiallyLinearDynamics(A, B, dw, c; Bw)
+    Vw(x, u, p, t) = SA[1 0; 0 1; direction(u) 0; 0 0; 0.5 0; 0 0]
+    Rw = SA[0.1 0.02; 0.02 0.05]
+    aug = (; measurement_model = mm, R1 = Rw, d0, nu = 1, Ts, augmented_dynamics = true)
+    full = DirectionalMUKF(; dynamics = fw, V = Vw, aug...)
+    part = DirectionalMUKF(; dynamics = pldw, V = Vw, aug...)
+    @test full.nw == 2
+    @test full.nx == 4
+    @test pldw(x[3], u[3], nothing, 0, SA[0.3, -0.2]) ≈ fw(x[3], u[3], nothing, 0, SA[0.3, -0.2])
+    xw, _, yw = simulate(full, u)
+    ref = forward_trajectory(full, u, yw)
+    @test same(ref, forward_trajectory(part, u, yw))
+
+    # All directions, equivalence with the UKF with augmented dynamics
+    ukf = UnscentedKalmanFilter{false,false,true,false}(fw, mm, Rw, d0; nu = 1, ny = 2, Ts)
+    @test same(forward_trajectory(ukf, u, yw), forward_trajectory(DirectionalMUKF(; dynamics = fw, V = eye(6), aug...), u, yw))
+
+    # Equivalence with a filter with the noise included in the state
+    xi = SA[1, 2, 3, 4]; wi = SA[5, 6]; Z = zeros(SMatrix{2,4})
+    fz(z, u, p, t) = [fw(z[xi], u, p, t, z[wi]); SA[0.0, 0.0]]
+    R1z = [zeros(SMatrix{4,6}); [Z Rw]]
+    d0z = SimpleMvNormal([d0.μ; SA[0.0, 0.0]], [[R0 Z']; [Z Rw]])
+    state = DirectionalMUKF(; dynamics = fz, V = (z, u, p, t) -> Vw(z, u, p, t), measurement_model = LinearMeasurementModel([C zeros(SMatrix{2,2})], 0, R2), R1 = R1z, d0 = d0z, nu = 1, Ts)
+    sol = forward_trajectory(state, u, yw)
+    @test sol.ll ≈ ref.ll
+    @test [z[xi] for z in sol.xt] ≈ ref.xt
+    @test [P[xi, xi] for P in sol.R] ≈ ref.R
+
+    # Noise that enters linearly requires no directions, equivalence with additive noise
+    additive = DirectionalMUKF(; dynamics = pld, V, measurement_model = mm, R1 = SMatrix{4,4}(Symmetric(Bw*Rw*Bw')), d0, nu = 1, Ts)
+    V0(x, u, p, t) = [V(x, u, p, t); zeros(SMatrix{2,2})]
+    d5(x, u, p, t, w) = d(x, u, p, t)
+    sol = forward_trajectory(additive, u, y)
+    for dynamics in ((x, u, p, t, w) -> f(x, u, p, t) + Bw*w, PartiallyLinearDynamics(A, B, d5, c; Bw), PartiallyLinearDynamics(A, B, d5, c; Bw = (x, u, p, t) -> Bw))
+        @test same(sol, forward_trajectory(DirectionalMUKF(; dynamics, V = V0, aug...), u, y))
+    end
+    # Noise that enters through d only
+    @test same(forward_trajectory(DirectionalMUKF(; dynamics = PartiallyLinearDynamics(A, B, dw, c), V = Vw, aug...), u, yw),
+        forward_trajectory(DirectionalMUKF(; dynamics = (x, u, p, t, w) -> f(x, u, p, t) - B*d(x, u, p, t) + B*dw(x, u, p, t, w), V = Vw, aug...), u, yw))
+
+    # User-provided Jacobian, covariance given as a function or as Diagonal, arrays with dynamic size
+    Ajac(x, u, p, t) = [A(x, u, p, t) Bw] # Valid orthogonally to the directions
+    @test same(ref, forward_trajectory(DirectionalMUKF(; dynamics = fw, V = Vw, aug..., Ajac), u, yw))
+    @test same(ref, forward_trajectory(DirectionalMUKF(; dynamics = fw, V = Vw, aug..., R1 = (x, u, p, t) -> Rw, nw = 2), u, yw))
+    @test same(forward_trajectory(DirectionalMUKF(; dynamics = pldw, V = Vw, aug..., R1 = Diagonal(SA[0.1, 0.2])), u, yw),
+        forward_trajectory(DirectionalMUKF(; dynamics = fw, V = Vw, aug..., R1 = SA[0.1 0; 0 0.2]), u, yw))
+    dynamic = (; aug..., measurement_model = LinearMeasurementModel(Matrix(C), 0, Matrix(R2)), R1 = Matrix(Rw), d0 = SimpleMvNormal(Vector(d0.μ), Matrix(R0)), V = (args...) -> Matrix{Float64}(Vw(args...)))
+    @test same(ref, forward_trajectory(DirectionalMUKF(; dynamics = (args...) -> Vector(fw(args...)), dynamic...), u, Vector.(yw)))
+    @test same(ref, forward_trajectory(DirectionalMUKF(; dynamics = PartiallyLinearDynamics((a...) -> Matrix(A(a...)), Matrix(B), (a...) -> Vector(dw(a...)), Vector(c); Bw = Matrix(Bw)), dynamic...), u, Vector.(yw)))
+
+    # Generic interface
+    all_directions = DirectionalMUKF(; dynamics = fw, V = eye(6), aug...)
+    @test multistep_sse(all_directions, u, yw; h = 2) ≈ multistep_sse(ukf, u, yw; h = 2)
+    reset!(full)
+    @test LowLevelParticleFilters.sample_state(full, x[1], u[1], nothing, 0; noise = false) == fw(x[1], u[1], nothing, 0, SA[0.0, 0.0])
+    step!(kf, u, y) = (correct!(kf, u, y); predict!(kf, u); nothing)
+    measure(kf, u, y) = (step!(kf, u, y); @allocated step!(kf, u, y))
+    @test measure(full, u[1], yw[1]) == 0
+    @test measure(part, u[1], yw[1]) == 0
+
+    @test_throws ArgumentError DirectionalMUKF(; dynamics = pldw, V, measurement_model = mm, common...) # Bw without augmented dynamics
+    @test_throws ArgumentError DirectionalMUKF(; dynamics = fw, V = Vw, aug..., R1 = (x, u, p, t) -> Rw) # nw missing
+    @test_throws ArgumentError DirectionalMUKF(; dynamics = fw, V = eye(4), aug...)
+end
+
 @testset "Errors" begin
     @test_throws ArgumentError DirectionalMUKF(; dynamics = pld, V, measurement_model = mm, common..., Ajac = eye(4))
     @test_throws ArgumentError DirectionalMUKF(; dynamics = (dx, x, u, p, t) -> nothing, V, measurement_model = mm, common...)

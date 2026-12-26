@@ -104,7 +104,7 @@ end
 noisefree_dynamics(f::MUKF{false}) = NoiseFreeDynamics{false}(dynamics(f))
 noisefree_measurement(f::MUKF{false}) = NoiseFreeMeasurement{false}(measurement(f), nothing, f.ny)
 
-noisefree_dynamics(f::DirectionalMUKF) = NoiseFreeDynamics{false}(dynamics(f))
+noisefree_dynamics(f::DirectionalMUKF) = NoiseFreeDynamics{false}(dynamics(f), f.w0)
 noisefree_measurement(f::DirectionalMUKF) = NoiseFreeMeasurement{false}(measurement(f), nothing, f.ny)
 innovation_function(f::DirectionalMUKF) = f.measurement_model isa UKFMeasurementModel ? f.measurement_model.innovation : -
 
