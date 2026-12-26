@@ -737,6 +737,11 @@ end
     include("test_mukf.jl")
 end
 
+@testset "directional mukf" begin
+    @info "Testing directional mukf"
+    include("test_directional_mukf.jl")
+end
+
 @testset "uikf" begin
     @info "Testing mukf"
     include("test_uikf.jl")

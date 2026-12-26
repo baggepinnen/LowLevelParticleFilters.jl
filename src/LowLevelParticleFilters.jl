@@ -6,6 +6,7 @@ export UKFWeights, TrivialParams, MerweParams, WikiParams
 export IMM, interact!, combine!
 export RBPF, RBParticle, RBMeasurementModel
 export MUKF, LinearizedDynamics
+export DirectionalMUKF, PartiallyLinearDynamics
 export ReactantParticleFilter, randn_noise
 export UIKalmanFilter, FilterPosDefException
 export LinearMeasurementModel, EKFMeasurementModel, IEKFMeasurementModel, UKFMeasurementModel, CompositeMeasurementModel, QuantizedMeasurementModel
@@ -176,6 +177,7 @@ include("imm.jl")
 include("imm_smoothing.jl")
 include("rbpf.jl")
 include("mukf.jl")
+include("directional_mukf.jl")
 include("uikf.jl")
 include("enkf.jl")
 include("multistep.jl")

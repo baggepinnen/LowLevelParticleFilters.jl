@@ -1,0 +1,230 @@
+"""
+    PartiallyLinearDynamics(A, B, h, c = 0)
+
+Discrete-time dynamics on the form
+```math
+x_{t+1} = A x_t + c + B h(x_t, u_t, p, t)
+```
+where only the function ``h`` is nonlinear. When used in a [`DirectionalMUKF`](@ref), sigma points are propagated through ``h`` only, which reduces the computational cost when the output dimension of ``h`` is smaller than the state dimension.
+
+`A`, `B` and `c` are arrays or functions of `(x, u, p, t)`. Functions are evaluated once per time step at the mean of the state estimate and may depend on `u, p, t`, but must not depend on `x`, since all nonlinear dependence on the state is represented by `h`. The effect of a control input is included in `c` or `h`.
+
+The object is callable, `dynamics(x, u, p, t)` returns the next state.
+"""
+struct PartiallyLinearDynamics{AT,BT,HT,CT}
+    A::AT
+    B::BT
+    h::HT
+    c::CT
+end
+PartiallyLinearDynamics(A, B, h) = PartiallyLinearDynamics(A, B, h, 0)
+
+@inline _array_or_call(a::Union{Number, AbstractArray}, x, u, p, t) = a
+@inline _array_or_call(a, x, u, p, t) = a(x, u, p, t)
+
+@inline function _affine_part(d::PartiallyLinearDynamics, A, x, u, p, t)
+    A*x .+ _array_or_call(d.c, x, u, p, t)
+end
+
+@inline function (d::PartiallyLinearDynamics)(x, u, p, t)
+    A = get_mat(d.A, x, u, p, t)
+    B = get_mat(d.B, x, u, p, t)
+    _affine_part(d, A, x, u, p, t) .+ B*d.h(x, u, p, t)
+end
+
+"""
+    DirectionalMUKF(; dynamics, V, measurement_model, R1, d0, nu, Ts = 1.0, p = NullParameters(), weight_params = TrivialParams(), Ajac = nothing, names)
+
+Marginalized Unscented Kalman Filter for dynamics that are nonlinear only along a few directions of the state space.
+
+!!! warning "Experimental"
+    This filter is currently considered experimental and the user interface may change in the future without respecting semantic versioning.
+
+The dynamics is assumed to have the form
+```math
+x_{t+1} = A x_t + h(V^T x_t, u_t, p, t) + w_t, \\quad w_t \\sim \\mathcal{N}(0, R_1)
+```
+where ``V`` has size ``n_x \\times r`` with linearly independent columns. The filter uses ``2r+1`` sigma points, spread along the ``r`` directions in which the uncertainty of ``V^T x`` affects the state, and propagates the remaining covariance with the Jacobian of the dynamics. The propagation is equivalent to that of an [`MUKF`](@ref) after a change of coordinates in which ``V^T x`` constitutes the nonlinear substate, but the state is never transformed. Compared to the [`MUKF`](@ref)
+- The nonlinear directions may be linear combinations of state variables.
+- The nonlinear directions may vary with time and with the input.
+- One matrix ``A`` is shared by all sigma points, i.e., ``A`` must not depend on ``V^T x``. If the dynamics do not satisfy this assumption, the propagation of the covariance not represented by the sigma points is based on a linearization around the mean, as in an [`ExtendedKalmanFilter`](@ref).
+
+# Arguments
+- `dynamics`: The discrete-time dynamics `x⁺ = f(x, u, p, t)` of the full state, which must be out-of-place, or a [`PartiallyLinearDynamics`](@ref). The latter avoids the computation of a Jacobian and propagates only the nonlinear part through the sigma points.
+- `V`: Matrix with the directions that enter nonlinearly, or a function `V(x, u, p, t)` that returns this matrix. The filter evaluates the function at the mean of the state estimate.
+- `measurement_model`: Any out-of-place [measurement model](@ref measurement_models) with additive noise. A [`LinearMeasurementModel`](@ref) performs the exact update for linear measurements. A [`UKFMeasurementModel`](@ref) uses sigma points of the full state.
+- `R1`: Covariance matrix of the dynamics noise, or a function `(x, u, p, t) -> R1`.
+- `d0`: Initial distribution of the state.
+- `nu`: Number of inputs.
+- `Ts`: Sample interval.
+- `p`: Parameters.
+- `weight_params`: Unscented-transform parameters. The dimension of the sigma points is `r`, which affects the default choice [`TrivialParams`](@ref), see the extended help.
+- `Ajac`: Jacobian of `dynamics` with respect to the state, a function `(x, u, p, t) -> A`, or a matrix. It is only used along directions orthogonal to the columns of `V`, terms that depend on `V'x` may thus be omitted. The default is to use ForwardDiff. Must be omitted for [`PartiallyLinearDynamics`](@ref).
+- `names`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals.
+
+For maximum performance, let `d0`, `R1`, `V` and the output of `dynamics` be static arrays.
+
+Smoothing is not supported.
+
+# Extended help
+## Selection of the directions
+A direction ``d`` can be excluded from ``V`` if the Jacobian of the dynamics times ``d`` is the same for all values of the state. If `Js` is a vector of Jacobians evaluated at several representative points, the directions that enter nonlinearly are spanned by the right singular vectors, with nonzero singular values, of the matrix `reduce(vcat, [J - Js[1] for J in Js[2:end]])`. The discretization affects the result, since the stages of a Runge-Kutta method evaluate the nonlinearity at states that depend on additional state variables.
+
+## Choice of weights
+With [`TrivialParams`](@ref), the unscented transform estimates the mean of ``\\xi^2, \\xi \\sim \\mathcal{N}(0, 1)`` as ``2r/(2r+1)``. The error increases when ``r`` is reduced, for ``r = 1`` the estimate is 2/3. For ``r \\leq 3``, the parameters `MerweParams(α = 1.0, β = 0.0, κ = 3.0 - r)` correspond to the exact second and fourth moments of ``\\xi`` along each direction.
+
+## Example
+The nonlinearity below depends on the sum of the two state variables, which implies that no partitioning of the state variables reduces the number of sigma points, while a single direction is sufficient for the `DirectionalMUKF`.
+```julia
+using LowLevelParticleFilters, StaticArrays
+f(x, u, p, t) = SA[0.9x[1] + 0.1x[2], 0.8x[2] + 0.2sin(x[1] + x[2])]
+V  = SA[1.0; 1.0;;]
+mm = LinearMeasurementModel(SA[1.0 0.0], 0, SA[0.1;;])
+R1 = SA[0.01 0.0; 0.0 0.01]
+d0 = LowLevelParticleFilters.SimpleMvNormal(SA[0.0, 0.0], SA[1.0 0.0; 0.0 1.0])
+kf = DirectionalMUKF(; dynamics = f, V, measurement_model = mm, R1, d0, nu = 0)
+```
+"""
+mutable struct DirectionalMUKF{DT,VT,JT,MMT,R1T,D0T,XT,RT,TS,P,WP} <: AbstractKalmanFilter
+    dynamics::DT
+    V::VT
+    Ajac::JT # nothing for PartiallyLinearDynamics
+    measurement_model::MMT
+    R1::R1T
+    d0::D0T
+    x::XT
+    R::RT
+    t::Int
+    Ts::TS
+    nx::Int
+    nu::Int
+    ny::Int
+    p::P
+    weight_params::WP
+    names::SignalNames
+end
+
+function DirectionalMUKF(;
+    dynamics,
+    V,
+    measurement_model::AbstractMeasurementModel,
+    R1,
+    d0,
+    nu::Int,
+    Ts = 1.0,
+    p = NullParameters(),
+    weight_params = TrivialParams(),
+    Ajac = nothing,
+    names = default_names(length(d0), nu, measurement_model.ny, "DirectionalMUKF"),
+)
+    nx = length(d0)
+    has_oop(dynamics) || throw(ArgumentError("DirectionalMUKF requires out-of-place dynamics f(x, u, p, t)."))
+    isinplace(measurement_model) && throw(ArgumentError("DirectionalMUKF requires an out-of-place measurement model."))
+    measurement_model isa UKFMeasurementModel{false,true} && throw(ArgumentError("DirectionalMUKF does not support measurement models with augmented noise."))
+    if dynamics isa PartiallyLinearDynamics
+        Ajac === nothing || throw(ArgumentError("The argument Ajac must be omitted when the dynamics is a PartiallyLinearDynamics."))
+    elseif Ajac === nothing
+        Ajac = DefaultJacobian((x, u, p, t) -> ForwardDiff.jacobian(x -> dynamics(x, u, p, t), x))
+    end
+    if V isa AbstractMatrix
+        size(V, 1) == nx && size(V, 2) <= nx || throw(ArgumentError("V must have $nx rows and at most $nx columns, got size $(size(V))."))
+    end
+    x = convert_x0_type(mean(d0))
+    R = convert_cov_type(R1, cov(d0))
+    # The covariance becomes dense when propagated
+    R = R isa SMatrix || R isa Matrix ? R : R isa StaticCovMat ? SMatrix{nx,nx}(R) : Matrix(R)
+    if R isa SMatrix
+        x = SVector{nx}(x)
+        if V isa AbstractMatrix
+            V = SMatrix{nx,size(V, 2)}(V)
+        end
+    end
+    DirectionalMUKF(dynamics, V, Ajac, measurement_model, R1, SimpleMvNormal(x, R), x, R, 0, Ts, nx, nu, measurement_model.ny, p, weight_params, names)
+end
+
+function Base.getproperty(kf::DirectionalMUKF, s::Symbol)
+    s ∈ fieldnames(typeof(kf)) && return getfield(kf, s)
+    s === :R2 && return getfield(kf, :measurement_model).R2
+    s === :measurement && return measurement(getfield(kf, :measurement_model))
+    throw(ArgumentError("$(typeof(kf)) has no property named $s"))
+end
+
+# Center point followed by m + s*G[:, j] and m - s*G[:, j], as a tuple for static arrays and as a vector otherwise
+@inline function _directional_points(m, G::SMatrix{<:Any,r}, s) where r
+    ntuple(Val(2r + 1)) do i
+        i == 1 ? m : i <= r + 1 ? m + s*G[:, i-1] : m - s*G[:, i-1-r]
+    end
+end
+function _directional_points(m, G, s)
+    r = size(G, 2)
+    [i == 1 ? m : i <= r + 1 ? m + s*G[:, i-1] : m - s*G[:, i-1-r] for i in 1:2r+1]
+end
+
+@inline _outer_points(Y::Tuple) = Base.tail(Y)
+_outer_points(Y::AbstractVector) = @view Y[2:end]
+
+@inline _symmetric_differences(Y::Tuple, ::SMatrix{<:Any,r}) where r = hcat(ntuple(i -> Y[1+i] - Y[1+r+i], Val(r))...)
+_symmetric_differences(Y, G) = (r = size(G, 2); reduce(hcat, [Y[1+i] - Y[1+r+i] for i in 1:r]))
+
+# Weighted mean and covariance of the propagated points
+@inline function _directional_moments(Y, W)
+    Yo = _outer_points(Y)
+    m = W.wm*Y[1] + W.wmi*sum(Yo)
+    m, W.wc*(Y[1] - m)*(Y[1] - m)' + W.wci*sum(y -> (y - m)*(y - m)', Yo)
+end
+
+# G such that G*G' = R*V*inv(V'*R*V)*V'*R, i.e., the part of R that is correlated with V'x
+@inline function _directional_factor(R, V, t)
+    RV = R*V
+    S = symmetrize(V'*RV)
+    F = cholesky(Symmetric(S); check = false)
+    issuccess(F) || throw_factorization_failure(F, "covariance of the nonlinear directions V'x", t, "V'*R*V", S)
+    RV/F.U
+end
+
+@inline function _directional_propagate(f, Ajac, x, R, G, W, u, p, t)
+    Y = map(xi -> f(xi, u, p, t), _directional_points(x, G, sqrt(W.W)))
+    m, S = _directional_moments(Y, W)
+    if size(G, 1) > size(G, 2)
+        J = get_mat(Ajac, x, u, p, t)
+        S = S + J*(R - G*G')*J'
+    end
+    m, S
+end
+
+@inline function _directional_propagate(f::PartiallyLinearDynamics, ::Nothing, x, R, G, W, u, p, t)
+    A = get_mat(f.A, x, u, p, t)
+    B = get_mat(f.B, x, u, p, t)
+    s = sqrt(W.W)
+    H = map(xi -> f.h(xi, u, p, t), _directional_points(x, G, s))
+    h, Shh = _directional_moments(H, W)
+    ASxh = A*(G*_symmetric_differences(H, G)')*(W.wci*s) # A*cov(x, h)
+    M = (ASxh + B*Shh/2)*B'
+    _affine_part(f, A, x, u, p, t) + B*h, A*R*A' + M + M'
+end
+
+function predict!(kf::DirectionalMUKF, u, p = parameters(kf), t::Real = index(kf)*kf.Ts; R1 = get_mat(kf.R1, kf.x, u, p, t))
+    (; x, R) = kf
+    V = get_mat(kf.V, x, u, p, t)
+    G = _directional_factor(R, V, kf.t)
+    W = UKFWeights(kf.weight_params, size(V, 2), eltype(x))
+    m, S = _directional_propagate(kf.dynamics, kf.Ajac, x, R, G, W, u, p, t)
+    kf.x = m
+    kf.R = symmetrize(S + R1)
+    kf.t += 1
+    nothing
+end
+
+function correct!(kf::DirectionalMUKF, u, y, p = parameters(kf), t::Real = index(kf)*kf.Ts; kwargs...)
+    correct!(kf, kf.measurement_model, u, y, p, t; kwargs...)
+end
+
+dynamics(kf::DirectionalMUKF) = kf.dynamics
+measurement(kf::DirectionalMUKF) = measurement(kf.measurement_model)
+
+function sample_state(kf::DirectionalMUKF, x, u, p = parameters(kf), t = index(kf)*kf.Ts; noise = true)
+    kf.dynamics(x, u, p, t) .+ noise .* rand(SimpleMvNormal(get_mat(kf.R1, x, u, p, t)))
+end
+function sample_measurement(kf::DirectionalMUKF, x, u, p = parameters(kf), t = index(kf)*kf.Ts; noise = true)
+    measurement(kf)(x, u, p, t) .+ noise .* rand(SimpleMvNormal(get_mat(kf.measurement_model.R2, x, u, p, t)))
+end

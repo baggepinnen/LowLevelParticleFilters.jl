@@ -1,0 +1,145 @@
+module DirectionalMUKFTests # Separate namespace, since the file defines constants
+using LowLevelParticleFilters
+using LowLevelParticleFilters: SimpleMvNormal, multistep_sse, covariance, dynamics
+using Test, Random, LinearAlgebra, StaticArrays, Statistics
+import ForwardDiff
+Random.seed!(0)
+
+const Ts = 0.2
+eye(n) = SMatrix{n,n}(1.0I)
+# The nonlinearity depends on x[1] + k*x[3], where k depends on the input, and on x[2]
+direction(u) = 0.5 + 0.1u[1]
+h(x, u, p, t) = SA[sin(x[1] + direction(u)*x[3])*(1 + x[2]^2)]
+A(x, u, p, t) = SA[0.9 0.1 0.05u[1] 0; 0 0.8 0 0; 0 0 0.95 0; 0.2 0 0 0.9]
+const B = SA[0.3; 0.1; 0.0; 0.2;;]
+const c = SA[0.1, 0, 0, -0.1]
+V(x, u, p, t) = SA[1 0; 0 1; direction(u) 0; 0 0]
+pld = PartiallyLinearDynamics(A, B, h, c)
+f(x, u, p, t) = A(x, u, p, t)*x + c + B*h(x, u, p, t)
+const C = SA[1.0 0 0 0; 0 0 0 1]
+const R1 = SMatrix{4,4}(Diagonal(SA[0.01, 0.02, 0.001, 0.01]))
+const R2 = 0.05*eye(2)
+const R0 = SA[1.0 0.2 0.1 0; 0.2 0.5 0 0; 0.1 0 0.3 0.1; 0 0 0.1 1]
+d0 = SimpleMvNormal(SA[0.5, -0.3, 0.2, 0], R0)
+mm = LinearMeasurementModel(C, 0, R2)
+common = (; R1, d0, nu = 1, Ts)
+
+kf = DirectionalMUKF(; dynamics = f, V, measurement_model = mm, common...)
+kfp = DirectionalMUKF(; dynamics = pld, V, measurement_model = mm, common...)
+T = 200
+u = [SA[randn()] for _ in 1:T]
+x, _, y = simulate(kf, u)
+
+same(a, b; tol = 1e-9) = isapprox(a.ll, b.ll; rtol = tol) && isapprox(a.xt, b.xt; rtol = tol) && isapprox(a.R, b.R; rtol = tol)
+
+@testset "PartiallyLinearDynamics" begin
+    @test pld(x[3], u[3], nothing, 0) ≈ f(x[3], u[3], nothing, 0)
+    @test PartiallyLinearDynamics(eye(4), B, h)(x[3], u[3], nothing, 0) ≈ x[3] + B*h(x[3], u[3], nothing, 0)
+    @test same(forward_trajectory(kf, u, y), forward_trajectory(kfp, u, y))
+end
+
+@testset "Equivalence with the MUKF in transformed coordinates" begin
+    # A constant input results in constant directions
+    uc = [SA[0.7] for _ in 1:T]
+    Vc = V(d0.μ, uc[1], nothing, 0)
+    Q = SMatrix{4,2}(Matrix(qr(Matrix(Vc)).Q))
+    N = SMatrix{4,2}(nullspace(Matrix(Vc)'))
+    M = [Q N]'
+    dz = SimpleMvNormal(M*d0.μ, SMatrix{4,4}(Symmetric(M*R0*M')))
+    for weight_params in (TrivialParams(), MerweParams(α = 1.0, β = 0.0, κ = 1.0))
+        mukf = MUKF(; dynamics = LinearizedDynamics((z, u, p, t) -> M*f(M'z, u, p, t)), nl_measurement_model = RBMeasurementModel((xn, u, p, t) -> C*Q*xn, R2, 2),
+            Cl = C*N, R1 = SMatrix{4,4}(Symmetric(M*R1*M')), d0 = dz, nxn = 2, nu = 1, ny = 2, Ts, weight_params)
+        dkf = DirectionalMUKF(; dynamics = f, V = Vc, measurement_model = mm, common..., weight_params)
+        # The measurement update of the MUKF is not exact for all choices of weights, only the prediction is compared
+        predict!(mukf, uc[1])
+        predict!(dkf, uc[1])
+        @test M'mukf.x ≈ dkf.x
+        @test M'mukf.R*M ≈ dkf.R
+        # The result does not depend on the scaling of the directions
+        dkf2 = DirectionalMUKF(; dynamics = f, V = Vc*Diagonal(SA[3.0, 0.2]), measurement_model = mm, common..., weight_params)
+        predict!(dkf2, uc[1])
+        @test dkf2.x ≈ dkf.x
+        @test dkf2.R ≈ dkf.R
+    end
+end
+
+@testset "Directions spanning the state space, equivalence with the UKF" begin
+    for weight_params in (TrivialParams(), MerweParams(α = 1.0, β = 0.0, κ = 1.0))
+        ukf = UnscentedKalmanFilter(f, mm, R1, d0; nu = 1, ny = 2, Ts, weight_params)
+        for dyn in (f, pld)
+            dkf = DirectionalMUKF(; dynamics = dyn, V = eye(4), measurement_model = mm, common..., weight_params)
+            @test same(forward_trajectory(ukf, u, y), forward_trajectory(dkf, u, y))
+        end
+    end
+end
+
+@testset "Linear dynamics, equivalence with the KalmanFilter" begin
+    Al = A(0, SA[0.5], 0, 0)
+    ref = KalmanFilter(Al, @SMatrix(zeros(4, 1)), C, 0, R1, R2, d0; Ts)
+    dkf = DirectionalMUKF(; dynamics = (x, u, p, t) -> Al*x, V = SA[1.0; 1; 0; 0;;], measurement_model = mm, common...)
+    @test same(forward_trajectory(ref, u, y), forward_trajectory(dkf, u, y))
+end
+
+@testset "Measurement models" begin
+    g(x, u, p, t) = C*x
+    sol = forward_trajectory(kf, u, y)
+    for m in (UKFMeasurementModel{Float64,false,false}(g, R2; nx = 4, ny = 2), EKFMeasurementModel{Float64,false}(g, R2; nx = 4, ny = 2))
+        dkf = DirectionalMUKF(; dynamics = pld, V, measurement_model = m, common...)
+        @test same(sol, forward_trajectory(dkf, u, y))
+        @test length(simulate(dkf, u)[3][1]) == 2
+    end
+end
+
+@testset "Arrays with dynamic size" begin
+    dkf = DirectionalMUKF(; dynamics = (x, u, p, t) -> Vector(f(x, u, p, t)), V = (args...) -> Matrix{Float64}(V(args...)), measurement_model = LinearMeasurementModel(Matrix(C), 0, Matrix(R2)),
+        R1 = Matrix(R1), d0 = SimpleMvNormal(Vector(d0.μ), Matrix(R0)), nu = 1, Ts)
+    @test dkf.R isa Matrix
+    yv = Vector.(y)
+    @test same(forward_trajectory(kf, u, y), forward_trajectory(dkf, u, yv))
+    dkfp = DirectionalMUKF(; dynamics = PartiallyLinearDynamics((args...) -> Matrix(A(args...)), Matrix(B), (args...) -> Vector(h(args...)), Vector(c)), V = dkf.V,
+        measurement_model = dkf.measurement_model, R1 = dkf.R1, d0 = dkf.d0, nu = 1, Ts)
+    @test same(forward_trajectory(kf, u, y), forward_trajectory(dkfp, u, yv))
+end
+
+@testset "Covariances given as Diagonal" begin
+    dkf = DirectionalMUKF(; dynamics = f, V, measurement_model = mm, R1 = Diagonal(diag(R1)), d0 = SimpleMvNormal(d0.μ, Diagonal(diag(R0))), nu = 1, Ts)
+    ref = DirectionalMUKF(; dynamics = f, V, measurement_model = mm, R1, d0 = SimpleMvNormal(d0.μ, SMatrix{4,4}(Diagonal(diag(R0)))), nu = 1, Ts)
+    @test same(forward_trajectory(dkf, u, y), forward_trajectory(ref, u, y))
+    reset!(dkf)
+    @test dkf.R == Diagonal(diag(R0))
+end
+
+@testset "Generic interface" begin
+    ll = loglik(kf, u, y)
+    @test ll ≈ forward_trajectory(kf, u, y).ll
+    # Missing measurements
+    ym = Vector{Union{Missing, eltype(y)}}(y)
+    ym[10:20] .= missing
+    @test isfinite(loglik(kf, u, ym))
+    # Noise-free data results in negligible prediction errors when the covariance is small
+    kf0 = DirectionalMUKF(; dynamics = pld, V, measurement_model = mm, R1 = 1e-10*R1, d0 = SimpleMvNormal(d0.μ, 1e-10*R0), nu = 1, Ts)
+    _, _, yn = simulate(kf0, u; dynamics_noise = false, measurement_noise = false)
+    @test multistep_sse(kf0, u, yn; h = 3) < 1e-12
+    # Gradient of the log-likelihood with respect to the noise covariance
+    cost(s) = loglik(DirectionalMUKF(; dynamics = pld, V, measurement_model = mm, R1 = s*R1, d0 = SimpleMvNormal(d0.μ .+ 0s, R0 .+ 0s), nu = 1, Ts), u, y)
+    @test ForwardDiff.derivative(cost, 1.0) ≈ (cost(1 + 1e-5) - cost(1 - 1e-5))/2e-5 rtol=1e-4
+    # Float32
+    @test DirectionalMUKF(; dynamics = pld, V, measurement_model = mm, R1, d0 = SimpleMvNormal(Float32.(d0.μ), Float32.(R0)), nu = 1).x isa SVector{4,Float32}
+end
+
+@testset "Allocations" begin
+    step!(kf, u, y) = (correct!(kf, u, y); predict!(kf, u); nothing)
+    measure(kf, u, y) = (step!(kf, u, y); @allocated step!(kf, u, y))
+    @test measure(kf, u[1], y[1]) == 0
+    @test measure(kfp, u[1], y[1]) == 0
+end
+
+@testset "Errors" begin
+    @test_throws ArgumentError DirectionalMUKF(; dynamics = pld, V, measurement_model = mm, common..., Ajac = eye(4))
+    @test_throws ArgumentError DirectionalMUKF(; dynamics = (dx, x, u, p, t) -> nothing, V, measurement_model = mm, common...)
+    @test_throws ArgumentError DirectionalMUKF(; dynamics = f, V = eye(3), measurement_model = mm, common...)
+    singular = DirectionalMUKF(; dynamics = f, V = SA[1.0 -1; 0 0; 0 0; 0 0], measurement_model = mm, common...)
+    @test_throws FilterPosDefException predict!(singular, u[1])
+end
+
+end
