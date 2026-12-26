@@ -15,7 +15,7 @@ This is possible by constructing a filter with an explicitly created measurement
 - [`UKFMeasurementModel`](@ref) uses the unscented transform to propagate covariance (as is done in [`UnscentedKalmanFilter`](@ref)).
 - [`DirectionalMeasurementModel`](@ref) uses the unscented transform only along the directions of the state space that enter the measurement function nonlinearly (as is done in the prediction of [`DirectionalMUKF`](@ref)).
 - [`CompositeMeasurementModel`](@ref) applies multiple measurement models of the same measurement one after the other.
-- [`QuantizedMeasurementModel`](@ref) handles measurements that are quantized after the addition of noise, given a linear, EKF or UKF model of the output before quantization, see [Quantized measurements](@ref).
+- [`QuantizedMeasurementModel`](@ref) handles measurements that are quantized after the addition of noise, given a linear, EKF, UKF or directional model of the output before quantization, see [Quantized measurements](@ref).
 
 The function [`LowLevelParticleFilters.output_moments`](@ref) computes the predicted output, its covariance and its cross-covariance with the state for a linear, EKF or UKF model; it is the building block for measurement models that modify the correction of another model.
 

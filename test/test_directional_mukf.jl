@@ -134,6 +134,18 @@ end
     @test same(forward_trajectory(DirectionalMUKF(; dynamics = f, V, measurement_model = mmc, common...), u, y), forward_trajectory(dkfv, u, Vector.(y)))
     reset!(dkfv)
     @test dkfv.R == R0
+    @test all(isfinite, forward_trajectory(ukf(QuantizedMeasurementModel(mmc, 0.1)), u, y).ll)
+    sq = SqKalmanFilter(eye(4), SA[0.0; 0; 0; 0;;], zeros(SMatrix{2,4}), 0, R1, R2, d0)
+    @test_throws ArgumentError correct!(sq, mmc, u[1], y[1], nothing, 0.0)
+    # Consistency of the moments in the presence of rounding errors in the projected Jacobian, and with a negative center weight
+    P0 = SMatrix{2,2}(1.0f0I)
+    f32(g; kwargs...) = UnscentedKalmanFilter((x, u, p, t) -> x, DirectionalMeasurementModel(g, 0.001f0*SMatrix{2,2}(1.0f0I); ny = 2, kwargs...), P0, SimpleMvNormal(SA[0.0f0, 0.0f0], P0); nu = 0, ny = 2)
+    kf32 = f32((x, u, p, t) -> SA[tanh(10000*(x[1] + 2x[2])), 0.0f0]; V = SA[1.0f0; 2.0f0;;])
+    correct!(kf32, SVector{0,Float32}(), SA[1.0f0, 0.0f0])
+    @test isposdef(Symmetric(Matrix(kf32.R)))
+    kf32 = f32((x, u, p, t) -> x[1]^2*SA[1.0f0, 0.7f0]; V = SA[1.0f0; 0.0f0;;], weight_params = MerweParams())
+    S = correct!(kf32, SVector{0,Float32}(), SA[1.0f0, 0.7f0]).S
+    @test S ≈ 2*SA[1 0.7; 0.7 0.49] + 0.001*I rtol = 1e-3
     @test_throws ArgumentError DirectionalMeasurementModel((y, x, u, p, t) -> nothing, R2; ny = 2, V = Vy)
 end
 

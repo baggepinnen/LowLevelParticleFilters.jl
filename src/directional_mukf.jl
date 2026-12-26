@@ -169,10 +169,16 @@ _outer_points(Y::AbstractVector) = @view Y[2:end]
 _symmetric_differences(Y, G) = (nxn = size(G, 2); reduce(hcat, [Y[1+i] - Y[1+nxn+i] for i in 1:nxn]))
 
 # Weighted mean and covariance of the propagated points. The mean is computed from deviations from the center point,
-# which avoids the cancellation of large terms when the spread is small
+# which avoids the cancellation of large terms when the spread is small. If the center weight of the covariance is negative,
+# the equivalent expression in terms of the same deviations is used for the covariance, for the same reason
 @inline function _directional_moments(Y, W)
     Yo = _outer_points(Y)
-    m = Y[1] + W.wmi*sum(y -> y - Y[1], Yo)
+    δ = W.wmi*sum(y -> y - Y[1], Yo)
+    m = Y[1] + δ
+    if W.wc < 0
+        c = W.wc + length(Yo)*W.wci - 2*W.wci/W.wmi
+        return m, W.wci*sum(y -> (y - Y[1])*(y - Y[1])', Yo) + c*δ*δ'
+    end
     m, W.wc*(Y[1] - m)*(Y[1] - m)' + W.wci*sum(y -> (y - m)*(y - m)', Yo)
 end
 
@@ -218,13 +224,13 @@ Measurement model ``y = g(x, u, p, t) + e, \\; e \\sim \\mathcal{N}(0, R_2)`` fo
 ```math
 g(x, u, p, t) = C x + g_n(V^T x, u, p, t)
 ```
-The measurement update uses `2nxn + 1` sigma points, where `nxn` is the number of columns of `V`, and propagates the remaining covariance with the Jacobian of ``g``, in the same way as the prediction of the [`DirectionalMUKF`](@ref). The model can be used with any Kalman-type filter that represents the covariance matrix by itself, i.e., not with the square-root filters.
+The measurement update uses `2nxn + 1` sigma points, where `nxn` is the number of columns of `V`, and propagates the remaining covariance with the Jacobian of ``g``, in the same way as the prediction of the [`DirectionalMUKF`](@ref). The model can be used with any Kalman-type filter that stores the mean and the covariance matrix of the state, i.e., not with square-root filters, the [`EnsembleKalmanFilter`](@ref) and the UKF for DAE systems.
 
 # Arguments
 - `measurement`: The out-of-place measurement function ``g`` of the full state, `measurement(x, u, p, t)`.
 - `R2`: Covariance matrix of the measurement noise, or a function `(x, u, p, t) -> R2`.
 - `ny`: Number of outputs.
-- `V`: Matrix of size `nx × nxn` with linearly independent columns, or a function `(x, u, p, t) -> V` that is evaluated at the mean of the state estimate. The directions are those that enter the measurement function nonlinearly, they are in general different from the directions of the dynamics.
+- `V`: Matrix of size `nx × nxn` with linearly independent columns, or a function `(x, u, p, t) -> V` that is evaluated at the mean of the state estimate. The directions are those that enter the measurement function nonlinearly, they are in general different from the directions of the dynamics. The matrix `V'R*V` must be positive definite, where `R` is the covariance matrix of the state estimate.
 - `Cjac`: Jacobian of `measurement` with respect to the state, a function `(x, u, p, t) -> C`, or a matrix. It is only used along directions orthogonal to the columns of `V`, terms that depend on `V'x` may thus be omitted. The default is to use ForwardDiff.
 - `weight_params`: Unscented-transform parameters, see the extended help of [`DirectionalMUKF`](@ref) for the choice when `nxn` is small.
 """
@@ -261,12 +267,16 @@ function output_moments(kf, model::DirectionalMeasurementModel, u, p, t, R2)
         CP = _project(get_mat(model.Cjac, x, u, p, t), G, U, V)
         RCP = R*CP'
         S = S + CP*RCP
-        Pxy = Pxy + RCP
+        # RCP is equal to P*RCP in exact arithmetic. The projection removes the component along V that is caused by rounding
+        # errors in CP and makes Pxy inconsistent with S
+        Pxy = Pxy + RCP - G*(U'\(V'*RCP))
     end
     ŷ, symmetrize(S) + R2, Pxy
 end
 
 function correct!(kf::AbstractKalmanFilter, model::DirectionalMeasurementModel, u, y, p = parameters(kf), t::Real = index(kf)*kf.Ts; R2 = get_mat(model.R2, kf.x, u, p, t))
+    kf isa Union{SqKalmanFilter, SqExtendedKalmanFilter, EnsembleKalmanFilter, DAEUnscentedKalmanFilter} &&
+        throw(ArgumentError("DirectionalMeasurementModel does not support filters of type $(nameof(typeof(kf)))."))
     ŷ, S, Pxy = output_moments(kf, model, u, p, t, R2)
     e = y - ŷ
     Sᵪ = cholesky(Symmetric(S); check = false)
