@@ -5,11 +5,11 @@ A dynamics or measurement function that is evaluated at all sigma points in one 
 
 # Arguments
 - `batch`: A function `batch(X, u, p, t) -> Y`, where `X` is a matrix with one sigma point of the full state in each column, and column `i` of the matrix `Y` is the function value for column `i` of `X`. The first column is the mean of the state estimate. The input `u`, the parameters `p` and the time `t` are the same for all columns. For a filter with `augmented_dynamics = true`, the dynamics function has the signature `batch(X, u, p, t, W)`, where the columns of `W` are the corresponding values of the noise.
-- `single`: The corresponding function of a single state vector, `single(x, u, p, t) -> y`, or `single(x, u, p, t, w) -> y` with `augmented_dynamics = true`. It is used where only one state vector is considered, e.g., for the Jacobian computed with ForwardDiff and by [`simulate`](@ref). If omitted, `batch` is called with matrices with a single column, and must thus support any number of columns.
+- `single`: The corresponding function of a single state vector, `single(x, u, p, t) -> y`, or `single(x, u, p, t, w) -> y` with `augmented_dynamics = true`. It is used where only one state vector is considered, e.g., for the Jacobian computed with ForwardDiff and by [`simulate`](@ref). If omitted, `batch` is called with matrices with a single column, and must thus support this in addition to one column per sigma point.
 
-`X` and `W` are of type `SMatrix` if the filter uses static arrays, in which case `batch` should return an `SMatrix`, and of type `Matrix` otherwise. The arguments must not be modified.
+`X` and `W` are of type `SMatrix` if the mean and the covariance of the state, the noise covariance and `V` are static arrays, in which case `batch` should return an `SMatrix`. The arguments must not be modified.
 
-The object is callable as a function of a single state vector, and can thus be used with other filters. These do not make use of `batch` to evaluate several sigma points at once.
+The object is callable as an out-of-place function of a single state vector, and can thus be used as the dynamics or measurement function of, e.g., an [`UnscentedKalmanFilter`](@ref). Such a filter evaluates the function once per sigma point.
 
 # Example
 ```julia
@@ -22,19 +22,24 @@ struct BatchedFunction{BT,ST}
     single::ST
 end
 BatchedFunction(batch) = BatchedFunction(batch, nothing)
-has_ip(f::BatchedFunction) = f.single !== nothing && has_ip(f.single)
-has_oop(f::BatchedFunction) = f.single === nothing || has_oop(f.single)
+has_ip(::BatchedFunction) = false
+has_oop(::BatchedFunction) = true
 
 @inline _single_column(x::StaticVector{n}) where n = SMatrix{n,1}(x)
 @inline _single_column(x) = reshape(x, :, 1)
-# A function with a single output may return the adjoint of a vector
-@inline _dense_matrix(Y) = Y
-@inline _dense_matrix(Y::Union{Adjoint{<:Any,<:StaticVector{N}}, Transpose{<:Any,<:StaticVector{N}}}) where N = SMatrix{1,N}(Y)
-_dense_matrix(Y::Union{Adjoint, Transpose}) = Matrix(Y)
+# A function with a single output may return the adjoint of a static vector, which is not a StaticMatrix
+@inline _static_matrix(Y) = Y
+@inline _static_matrix(Y::Union{Adjoint{<:Any,<:StaticVector{N}}, Transpose{<:Any,<:StaticVector{N}}}) where N = SMatrix{1,N}(Y)
 @inline (f::BatchedFunction)(x, u, p, t) = f.single(x, u, p, t)
 @inline (f::BatchedFunction)(x, u, p, t, w) = f.single(x, u, p, t, w)
-@inline (f::BatchedFunction{<:Any,Nothing})(x, u, p, t) = _dense_matrix(f.batch(_single_column(x), u, p, t))[:, 1]
-@inline (f::BatchedFunction{<:Any,Nothing})(x, u, p, t, w) = _dense_matrix(f.batch(_single_column(x), u, p, t, _single_column(w)))[:, 1]
+@inline (f::BatchedFunction{<:Any,Nothing})(x, u, p, t) = _call_batch(f, _single_column(x), u, p, t)[:, 1]
+@inline (f::BatchedFunction{<:Any,Nothing})(x, u, p, t, w) = _call_batch(f, _single_column(x), u, p, t, _single_column(w))[:, 1]
+
+@inline function _call_batch(f::BatchedFunction, X, u, p, t, W...)
+    Y = f.batch(X, u, p, t, W...)
+    Y isa AbstractMatrix && size(Y, 2) == size(X, 2) || throw(DimensionMismatch("The function `batch` of a BatchedFunction must return a matrix with one column for each column of X ($(size(X, 2))), got $(summary(Y))."))
+    _static_matrix(Y)
+end
 
 """
     PartiallyLinearDynamics(A, B, d, c = 0; Bw = nothing)
@@ -141,9 +146,9 @@ A direction ``v`` can be excluded from ``V`` if the Jacobian of the dynamics tim
 With [`TrivialParams`](@ref), the unscented transform estimates the mean of ``\\xi^2, \\xi \\sim \\mathcal{N}(0, 1)`` as `2nxn/(2nxn + 1)`. The error increases when `nxn` is reduced, for `nxn = 1` the estimate is 2/3. For `nxn ≤ 3`, the parameters `MerweParams(α = 1.0, β = 0.0, κ = 3.0 - nxn)` correspond to the exact second and fourth moments of ``\\xi`` along each direction in which the sigma points are placed.
 
 ## Order and scaling of the directions
-The matrix `V'*R*V` must be positive definite, where `R` is the covariance of the state. The columns of `V` must thus be linearly independent, but they do not have to be orthonormal.
+The matrix `V'*R*V` must be positive definite, where `R` is the covariance of the state, or `blockdiag(R, R1)` with `augmented_dynamics = true`. The columns of `V` must thus be linearly independent, but they do not have to be orthonormal.
 
-The result depends on the order of the columns of `V`. The sigma points are placed using the Cholesky factor of `V'*R*V`, and a different order rotates the sigma points within the space spanned by the directions. The estimates are then different for nonlinear functions if `nxn > 1`, but no order is more accurate in general. The same applies to other changes of basis, with the exception of those for which column `j` of the new matrix is a linear combination of the columns `1:j` of `V`: scaling of the columns and orthonormalization by a QR factorization without column permutations do not affect the result.
+The result depends on the order of the columns of `V` if `nxn > 1`. The displacements of the sigma points from the mean are proportional to the columns of `R*V/U`, where `U` is the Cholesky factor of `V'*R*V`. A different order corresponds to an orthogonal transformation of these columns, which preserves the mean and covariance represented by the sigma points, but in general changes the estimates for nonlinear functions. No order is more accurate in general. The same applies to other changes of basis, with the exception of those for which column `j` of the new matrix is a linear combination of the columns `1:j` of `V`: apart from rounding errors, scaling of the columns and orthonormalization by a QR factorization without column permutations do not affect the result.
 
 ## Example
 The nonlinearity below depends on the sum of the two state variables, which implies that no partitioning of the state variables reduces the number of sigma points, while a single direction is sufficient for the `DirectionalMUKF`.
@@ -293,9 +298,7 @@ end
 end
 @inline function _evaluate_points(f::BatchedFunction, m, G, s, x, w0, u, p, t)
     Z = _directional_point_matrix(m, G, s)
-    Y = w0 === nothing ? f.batch(Z, u, p, t) : f.batch(_state_rows(Z, x), u, p, t, _noise_rows(Z, x, w0))
-    Y isa AbstractMatrix && size(Y, 2) == size(Z, 2) || throw(DimensionMismatch("The function `batch` of a BatchedFunction must return a matrix with $(size(Z, 2)) columns, one for each sigma point, got $(summary(Y))."))
-    _dense_matrix(Y)
+    w0 === nothing ? _call_batch(f, Z, u, p, t) : _call_batch(f, _state_rows(Z, x), u, p, t, _noise_rows(Z, x, w0))
 end
 
 @inline _directional_point_matrix(m, G::SMatrix, s) = hcat(_directional_points(m, G, s)...)
@@ -319,7 +322,7 @@ _outer_columns(Y::AbstractMatrix) = Y[:, 2:end]
 # which avoids the cancellation of large terms when the spread is small. If the center weight of the covariance is negative,
 # the equivalent expression in terms of the same deviations is used for the covariance, for the same reason
 # sum(f, ::Tuple) calls mapfoldl, which is used also by loglik. With sum, predict! allocated memory if loglik was the first function to be compiled
-@inline _sum(f, Y::Tuple) = +(map(f, Y)...)
+@inline _sum(f, Y::NTuple{N,Any}) where N = +(ntuple(i -> f(Y[i]), Val(N))...)
 _sum(f, Y) = sum(f, Y)
 @inline function _directional_moments(Y, W)
     Yo = _outer_points(Y)
@@ -334,14 +337,16 @@ end
 
 @inline function _directional_moments(Y::AbstractMatrix, W)
     Y1 = Y[:, 1]
-    D = _outer_columns(Y) .- Y1
+    Yo = _outer_columns(Y)
+    D = Yo .- Y1
     δ = W.wmi*vec(sum(D, dims = 2))
+    m = Y1 + δ
     if W.wc < 0
         c = W.wc + size(D, 2)*W.wci - 2*W.wci/W.wmi
-        return Y1 + δ, W.wci*(D*D') + c*δ*δ'
+        return m, W.wci*(D*D') + c*δ*δ'
     end
-    D = D .- δ
-    Y1 + δ, W.wc*δ*δ' + W.wci*(D*D')
+    D = Yo .- m
+    m, W.wc*δ*δ' + W.wci*(D*D')
 end
 
 # G such that G*G' = R*V*inv(V'*R*V)*V'*R, i.e., the part of R that is correlated with V'x, and the Cholesky factor of V'*R*V

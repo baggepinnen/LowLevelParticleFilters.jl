@@ -380,17 +380,37 @@ end
     kfb = DirectionalMUKF(; dynamics = BatchedFunction(col(vec_(fw))), aug..., V = (a...) -> Matrix{Float64}(Vw(a...)), measurement_model = LinearMeasurementModel(Matrix(C), 0, Matrix(R2)), R1 = Matrix(aug.R1), d0 = SimpleMvNormal(Vector(d0.μ), Matrix(R0)))
     @test same(ref, forward_trajectory(kfb, u, Vector.(y)))
 
-    # Float32 is preserved
+    # Element type Float32, the functions are evaluated with and return Float32
     d32 = SimpleMvNormal(Float32.(d0.μ), Float32.(R0))
-    kfb = DirectionalMUKF(; dynamics = BatchedFunction((X, u, p, t) -> sin.(X)), V = SMatrix{4,4}(1.0f0I), measurement_model = LinearMeasurementModel(Float32.(C), 0, Float32.(R2)), R1 = Float32.(R1), d0 = d32, nu = 0)
-    predict!(kfb, SA[0f0])
-    @test kfb.x isa SVector{4,Float32}
-    @test_throws ArgumentError DirectionalMUKF(; dynamics = BatchedFunction(static(f), (dx, x, u, p, t) -> nothing), V, measurement_model = mm, common...)
+    kf32(dynamics) = DirectionalMUKF(; dynamics, V = SMatrix{4,4}(1.0f0I), measurement_model = LinearMeasurementModel(Float32.(C), 0, Float32.(R2)), R1 = Float32.(R1), d0 = d32, nu = 0)
+    kfb, kfs = kf32(BatchedFunction((X, u, p, t) -> sin.(X)::SMatrix{4,9,Float32})), kf32((x, u, p, t) -> sin.(x))
+    predict!(kfb, SA[0f0]); predict!(kfs, SA[0f0])
+    @test kfb.x ≈ kfs.x
+    @test kfb.R ≈ kfs.R
+    # A center point far from the other points, with weight zero, does not affect the accuracy
+    outlier(x) = 1f8*(1 - x^2) + x
+    for A1 in (SMatrix{1,1}, Matrix)
+        I1 = A1(SA[1f0;;])
+        kfb = DirectionalMUKF(; dynamics = BatchedFunction((X, u, p, t) -> outlier.(X)), V = I1, measurement_model = LinearMeasurementModel(I1, 0, I1), R1 = 0*I1, d0 = SimpleMvNormal(0*I1[:, 1], I1), nu = 0, weight_params = MerweParams(α = 1.0, β = 0.0, κ = 0.0))
+        predict!(kfb, SA[0f0])
+        @test kfb.R ≈ I1
+    end
+    # Long tuples of sigma points
+    n = 16
+    kfl(dynamics) = DirectionalMUKF(; dynamics, V = eye(n), measurement_model = LinearMeasurementModel(eye(n), 0, eye(n)), R1 = eye(n), d0 = SimpleMvNormal(zeros(SVector{n}), eye(n)), nu = 0)
+    kfb, kfs = kfl(BatchedFunction((X, u, p, t) -> cos.(X))), kfl((x, u, p, t) -> cos.(x))
+    predict!(kfb, SA[0.0]); predict!(kfs, SA[0.0])
+    @test kfb.x ≈ kfs.x
+    @test kfb.R ≈ kfs.R
+    # The object is classified as out-of-place also if the method of single has optional or restricted arguments
+    single(x::SVector, u, p, t, w = nothing) = f(x, u, p, t)
+    @test same(forward_trajectory(ukf(f, g), u, y), forward_trajectory(ukf(BatchedFunction(static(f), single), g), u, y))
+    @test_throws DimensionMismatch BatchedFunction((X, u, p, t) -> [X -X])(d0.μ, u[1], nothing, 0)
     @test_throws DimensionMismatch predict!(DirectionalMUKF(; dynamics = BatchedFunction((X, u, p, t) -> X[:, 1], f), V, measurement_model = mm, common...), u[1])
 end
 
 @testset "Order, scaling and orthonormalization of the directions" begin
-    V0 = V(d0.μ, SA[0.7], nothing, 0)
+    V0 = V(d0.μ, SA[0.7], nothing, 0)*SA[1.0 0.5; 0 1.0] # The columns are not orthogonal
     predicted(V) = (kf = DirectionalMUKF(; dynamics = f, V, measurement_model = mm, common...); predict!(kf, SA[0.7]); kf)
     ref = predicted(V0)
     for V in (V0*Diagonal(SA[-3.0, 0.2]), V0*SA[2.0 1.0; 0 0.5], SMatrix{4,2}(Matrix(qr(Matrix(V0)).Q)))
