@@ -219,9 +219,8 @@ function sigmapoints!(xs, m, Σ::AbstractMatrix, weight_params, cholesky! = chol
     W = UKFWeights(weight_params, n, _sigma_point_eltype(xs))
     CI = Symmetric(W.W*Σ)
     if cholesky! === LinearAlgebra.cholesky!
-        # X = sqrt(CI) # 2.184 μs (16 allocations: 2.27 KiB)
         # The in-place method for static matrices ignores `check` and requires both triangles of the matrix to be equal
-        XX = Σ isa StaticMatrix ? cholesky(CI, check=false) : cholesky!(CI, check=false) # 170.869 ns (3 allocations: 176 bytes)
+        XX = Σ isa StaticMatrix ? cholesky(CI, check=false) : cholesky!(CI, check=false)
         if !issuccess(XX)
             xs[1] = NaN*xs[1]
             return xs
@@ -502,7 +501,7 @@ function predict!(ukf::UnscentedKalmanFilter{IPD,IPM,AUGD,AUGM}, u, p = paramete
         m = mean_with_weights(mean, xsd, weight_params)
         ukf.x = m isa SVector ? m : copy(m)
         # A user-provided function receives a copy, since it may modify its argument
-        xsc = cov === weighted_cov ? xsd : [x[1:length(x)] for x in xsd]
+        xsc = cov === weighted_cov ? xsd : collect.(xsd)
         @bangbang ukf.R .= symmetrize(cov_with_weights(cov, xsc, ukf.x, weight_params))
     else
         ukf.x = mean_with_weights(mean, xsd, weight_params)
