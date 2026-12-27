@@ -219,8 +219,8 @@ function sigmapoints!(xs, m, Σ::AbstractMatrix, weight_params, cholesky! = chol
     W = UKFWeights(weight_params, n, _sigma_point_eltype(xs))
     CI = Symmetric(W.W*Σ)
     if cholesky! === LinearAlgebra.cholesky!
-        # X = sqrt(CI) # 2.184 μs (16 allocations: 2.27 KiB)
-        XX = cholesky!(CI, check=false) # 170.869 ns (3 allocations: 176 bytes)
+        # The in-place method for static matrices ignores `check` and requires both triangles of the matrix to be equal
+        XX = Σ isa StaticMatrix ? cholesky(CI, check=false) : cholesky!(CI, check=false)
         if !issuccess(XX)
             xs[1] = NaN*xs[1]
             return xs
@@ -486,8 +486,6 @@ function predict!(ukf::UnscentedKalmanFilter{IPD,IPM,AUGD,AUGM}, u, p = paramete
     sigma_point_cache = ukf.predict_sigma_point_cache
     xsd = sigma_point_cache.x1
     # xtyped = eltype(xsd)(x)
-    nx = length(x)
-    xinds = 1:nx
     sigmapoints_p!(ukf, R1)
     propagate_sigmapoints_p!(ukf, u, p, t, R1)
     if reject !== nothing
@@ -499,8 +497,12 @@ function predict!(ukf::UnscentedKalmanFilter{IPD,IPM,AUGD,AUGM}, u, p = paramete
         end
     end
     if AUGD
-        ukf.x = mean_with_weights(mean, xsd,weight_params)[xinds]
-        @bangbang ukf.R .= symmetrize(cov_with_weights(cov, [x[xinds] for x in xsd], ukf.x, weight_params)) #+ 1e-16I # TODO: optimize
+        # The covariance of the propagated sigma points includes the contribution of the noise
+        m = mean_with_weights(mean, xsd, weight_params)
+        ukf.x = m isa SVector ? m : copy(m)
+        # A user-provided function receives a copy, since it may modify its argument
+        xsc = cov === weighted_cov ? xsd : collect.(xsd)
+        @bangbang ukf.R .= symmetrize(cov_with_weights(cov, xsc, ukf.x, weight_params))
     else
         ukf.x = mean_with_weights(mean, xsd, weight_params)
         @bangbang ukf.R .= symmetrize(cov_with_weights(cov, xsd, ukf.x, weight_params)) .+ R1
@@ -508,16 +510,40 @@ function predict!(ukf::UnscentedKalmanFilter{IPD,IPM,AUGD,AUGM}, u, p = paramete
     ukf.t += 1
 end
 
+# Covariance matrices for which the augmentation with noise is performed with static arrays
+const StaticNoiseCov = Union{SMatrix, Diagonal{<:Any, <:SVector}}
+
+"""
+    xi, wi = split_augmented(z, x, Q)
+
+Split the augmented sigma point `z = [xi; wi]` into the state `xi`, of the same length as `x`, and the noise `wi`. The parts are static arrays if `z`, `x` and the noise covariance `Q` are.
+"""
+@inline function split_augmented(z::SVector{L}, x::SVector{nx}, ::StaticNoiseCov) where {L,nx}
+    state_part(z, x), SVector(ntuple(i -> z[nx+i], Val(L - nx)))
+end
+split_augmented(z, x, Q) = (nx = length(x); (z[1:nx], z[nx+1:end]))
+
+# The first elements of z, as many as there are elements of x
+@inline state_part(z, ::SVector{nx}) where nx = SVector(ntuple(i -> z[i], Val(nx)))
+
+"""
+    m, Raug = augmented_moments(x, R, Q, cholesky!)
+
+Mean and covariance of `[x; w]`, where `x` has covariance `R` and `w` is zero-mean noise with covariance `Q`, independent of `x`. The result consists of static arrays if `x`, `R` and `Q` are static and `cholesky!` is the default function. A user-provided `cholesky!` receives a mutable matrix, since it may operate in-place.
+"""
+@inline function augmented_moments(x::SVector, R::StaticNoiseCov, Q::StaticNoiseCov, ::typeof(cholesky!))
+    Qs = SMatrix{size(Q)...}(Q)
+    [x; zero(Qs[:, 1])], blockdiag(SMatrix{size(R)...}(R), Qs)
+end
+augmented_moments(x, R, Q, _) = [x; 0*Q[:, 1]], cat(R, Q, dims=(1,2))
+
 function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{true,<:Any,true}, u, p, t, R1)
     (; dynamics, x) = ukf
     sigma_point_cache = ukf.predict_sigma_point_cache
     xsd,xsd0 = sigma_point_cache.x1, sigma_point_cache.x0
-    nx = length(x)
-    nw = size(R1, 1) # nw may be smaller than nx for augmented dynamics
-    xinds = 1:nx
-    winds = nx+1:nx+nw
     for i in eachindex(xsd)
-        dynamics(xsd[i], xsd0[i][xinds], u, p, t, xsd0[i][winds])
+        xi, wi = split_augmented(xsd0[i], x, R1)
+        dynamics(xsd[i], xi, u, p, t, wi)
     end
 end
 
@@ -525,12 +551,9 @@ function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{false,<:Any,true}, 
     (; dynamics, x) = ukf
     sigma_point_cache = ukf.predict_sigma_point_cache
     xsd,xsd0 = sigma_point_cache.x1, sigma_point_cache.x0
-    nx = length(x)
-    nw = size(R1, 1) # nw may be smaller than nx for augmented dynamics
-    xinds = 1:nx
-    winds = nx+1:nx+nw
     for i in eachindex(xsd)
-        xsd[i] = dynamics(xsd0[i][xinds], u, p, t, xsd0[i][winds])
+        xi, wi = split_augmented(xsd0[i], x, R1)
+        xsd[i] = dynamics(xi, u, p, t, wi)
     end
 end
 
@@ -558,9 +581,8 @@ end
 function sigmapoints_p!(ukf::UnscentedKalmanFilter{<:Any,<:Any,true}, R1)
     sigma_point_cache = ukf.predict_sigma_point_cache
     xsd0 = sigma_point_cache.x0
-    m = [ukf.x; 0*R1[:, 1]]
     ukf.R1x === nothing || (ukf.R += ukf.R1x)# # Ability to regularize the state covariance when R1 applies to explicit disturbance inputs
-    Raug = cat(ukf.R, R1, dims=(1,2))
+    m, Raug = augmented_moments(ukf.x, ukf.R, R1, ukf.cholesky!)
     sigmapoints!(xsd0, m, Raug, ukf.weight_params, ukf.cholesky!)
     isnan(xsd0[1][1]) && throw_factorization_failure(nothing, "augmented state covariance", ukf.t, "Raug", Raug)
     nothing
@@ -588,8 +610,7 @@ function weighted_cov(xs, m, W::UKFWeights)
     X = reduce(hcat, xs) .- m
     @views X[:, 2:end] .*= sqrt(W.wci)
     if W.wc < 0 # In this case we cannot square root the weight parameter
-        d1 = (xs[1] .- m)
-        R = d1*d1'
+        R = X[:, 1]*X[:, 1]'
         R .*= W.wc
         @views X[:, 1] .= 0
         mul!(R, X, X', true, true)
@@ -707,11 +728,8 @@ function sigmapoints_c!(
     (; x, R) = kf
     sigma_point_cache = measurement_model.cache
     xsm = sigma_point_cache.x0
-    nx = length(x)
-    nv = size(R2, 1)
-    xm = [x; 0 * R2[:, 1]]
-    Raug = cat(R, R2, dims = (1, 2))
     chol = hasproperty(kf, :cholesky!) ? kf.cholesky! : cholesky!
+    xm, Raug = augmented_moments(x, R, R2, chol)
     sigmapoints!(xsm, xm, Raug, measurement_model.weight_params, chol)
     isnan(xsm[1][1]) && throw_factorization_failure(nothing, "augmented state covariance", kf.t, "Raug", Raug)
     nothing
@@ -748,12 +766,9 @@ function propagate_sigmapoints_c!(
     xsm = sigma_point_cache.x0
     ys = sigma_point_cache.x1
     x = kf.x
-    nx = length(x)
-    nv = size(R2, 1)
-    xinds = 1:nx
-    vinds = nx+1:nx+nv
     for i in eachindex(xsm, ys)
-        measurement_model.measurement(ys[i], xsm[i][xinds], u, p, t, xsm[i][vinds])
+        xi, vi = split_augmented(xsm[i], x, R2)
+        measurement_model.measurement(ys[i], xi, u, p, t, vi)
     end
     nothing
 end
@@ -771,12 +786,9 @@ function propagate_sigmapoints_c!(
     xsm = sigma_point_cache.x0
     ys = sigma_point_cache.x1
     (; x) = kf
-    nx = length(x)
-    nv = size(R2, 1)
-    xinds = 1:nx
-    vinds = nx+1:nx+nv
     for i in eachindex(xsm, ys)
-        ys[i] = measurement_model.measurement(xsm[i][xinds], u, p, t, xsm[i][vinds])
+        xi, vi = split_augmented(xsm[i], x, R2)
+        ys[i] = measurement_model.measurement(xi, u, p, t, vi)
     end
     nothing
 end
@@ -860,7 +872,7 @@ function add_to_C!(C::SMatrix, xsm, x, d, xinds)
     if length(xinds) == length(xsm)
         C += (xsm-x)*d'
     else
-        C += (xsm[xinds]-x)*d'
+        C += (state_part(xsm, x)-x)*d'
     end
     C
 end
