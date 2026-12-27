@@ -6,7 +6,7 @@ export UKFWeights, TrivialParams, MerweParams, WikiParams
 export IMM, interact!, combine!
 export RBPF, RBParticle, RBMeasurementModel
 export MUKF, LinearizedDynamics
-export DirectionalMUKF, PartiallyLinearDynamics
+export DirectionalMUKF, PartiallyLinearDynamics, BatchedFunction
 export ReactantParticleFilter, randn_noise
 export UIKalmanFilter, FilterPosDefException
 export LinearMeasurementModel, EKFMeasurementModel, IEKFMeasurementModel, UKFMeasurementModel, CompositeMeasurementModel, QuantizedMeasurementModel, DirectionalMeasurementModel

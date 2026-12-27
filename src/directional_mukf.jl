@@ -1,11 +1,49 @@
 """
+    BatchedFunction(batch, [single])
+
+A dynamics or measurement function that is evaluated at all sigma points in one call. A [`DirectionalMUKF`](@ref) accepts a `BatchedFunction` as `dynamics` and as the function `d` of a [`PartiallyLinearDynamics`](@ref), and a [`DirectionalMeasurementModel`](@ref) accepts it as `measurement`. This can improve the performance if calculations are shared between the sigma points, or if the function is implemented with, e.g., matrix products or SIMD instructions.
+
+# Arguments
+- `batch`: A function `batch(X, u, p, t) -> Y`, where `X` is a matrix with one sigma point of the full state in each column, and column `i` of the matrix `Y` is the function value for column `i` of `X`. The first column is the mean of the state estimate. The input `u`, the parameters `p` and the time `t` are the same for all columns. For a filter with `augmented_dynamics = true`, the dynamics function has the signature `batch(X, u, p, t, W)`, where the columns of `W` are the corresponding values of the noise.
+- `single`: The corresponding function of a single state vector, `single(x, u, p, t) -> y`, or `single(x, u, p, t, w) -> y` with `augmented_dynamics = true`. It is used where only one state vector is considered, e.g., for the Jacobian computed with ForwardDiff and by [`simulate`](@ref). If omitted, `batch` is called with matrices with a single column, and must thus support any number of columns.
+
+`X` and `W` are of type `SMatrix` if the filter uses static arrays, in which case `batch` should return an `SMatrix`, and of type `Matrix` otherwise. The arguments must not be modified.
+
+The object is callable as a function of a single state vector, and can thus be used with other filters. These do not make use of `batch` to evaluate several sigma points at once.
+
+# Example
+```julia
+# Nonlinear function x -> [sin(x[1] + x[2])]
+d = BatchedFunction((X, u, p, t) -> sin.(X[1, :] + X[2, :])')
+```
+"""
+struct BatchedFunction{BT,ST}
+    batch::BT
+    single::ST
+end
+BatchedFunction(batch) = BatchedFunction(batch, nothing)
+has_ip(f::BatchedFunction) = f.single !== nothing && has_ip(f.single)
+has_oop(f::BatchedFunction) = f.single === nothing || has_oop(f.single)
+
+@inline _single_column(x::StaticVector{n}) where n = SMatrix{n,1}(x)
+@inline _single_column(x) = reshape(x, :, 1)
+# A function with a single output may return the adjoint of a vector
+@inline _dense_matrix(Y) = Y
+@inline _dense_matrix(Y::Union{Adjoint{<:Any,<:StaticVector{N}}, Transpose{<:Any,<:StaticVector{N}}}) where N = SMatrix{1,N}(Y)
+_dense_matrix(Y::Union{Adjoint, Transpose}) = Matrix(Y)
+@inline (f::BatchedFunction)(x, u, p, t) = f.single(x, u, p, t)
+@inline (f::BatchedFunction)(x, u, p, t, w) = f.single(x, u, p, t, w)
+@inline (f::BatchedFunction{<:Any,Nothing})(x, u, p, t) = _dense_matrix(f.batch(_single_column(x), u, p, t))[:, 1]
+@inline (f::BatchedFunction{<:Any,Nothing})(x, u, p, t, w) = _dense_matrix(f.batch(_single_column(x), u, p, t, _single_column(w)))[:, 1]
+
+"""
     PartiallyLinearDynamics(A, B, d, c = 0; Bw = nothing)
 
 Discrete-time dynamics on the form
 ```math
 x_{t+1} = A x_t + c + B d(x_t, u_t, p, t)
 ```
-where only the vector-valued function ``d`` is nonlinear. When used in a [`DirectionalMUKF`](@ref), sigma points are propagated through ``d`` only, which reduces the computational cost when the output dimension of ``d`` is smaller than the state dimension.
+where only the vector-valued function ``d`` is nonlinear. The function `d` may be a [`BatchedFunction`](@ref). When used in a [`DirectionalMUKF`](@ref), sigma points are propagated through ``d`` only, which reduces the computational cost when the output dimension of ``d`` is smaller than the state dimension.
 
 `A`, `B`, `c` and `Bw` (see below) are arrays or functions of `(x, u, p, t)`. Functions are evaluated once per time step at the mean of the state estimate and may depend on `u, p, t`, but must not depend on `x`, since all nonlinear dependence on the state is represented by `d`. The effect of a control input is included in `c` or `d`.
 
@@ -69,8 +107,8 @@ where the matrix `V` has size `nx × nxn` with linearly independent columns. As 
 - One matrix ``A`` is shared by all sigma points, i.e., ``A`` must not depend on ``x^n``. If the dynamics do not satisfy this assumption, the propagation of the covariance not represented by the sigma points is based on a linearization around the mean, as in an [`ExtendedKalmanFilter`](@ref).
 
 # Arguments
-- `dynamics`: The discrete-time dynamics `x⁺ = f(x, u, p, t)` of the full state, which must be out-of-place, or a [`PartiallyLinearDynamics`](@ref). The latter avoids the computation of a Jacobian and propagates only the nonlinear part through the sigma points.
-- `V`: Matrix with the directions that enter nonlinearly, or a function `V(x, u, p, t)` that returns this matrix. The filter evaluates the function at the mean of the state estimate.
+- `dynamics`: The discrete-time dynamics `x⁺ = f(x, u, p, t)` of the full state, which must be out-of-place, or a [`PartiallyLinearDynamics`](@ref). The latter avoids the computation of a Jacobian and propagates only the nonlinear part through the sigma points. A [`BatchedFunction`](@ref) is evaluated at all sigma points in one call.
+- `V`: Matrix with the directions that enter nonlinearly, or a function `V(x, u, p, t)` that returns this matrix. The filter evaluates the function at the mean of the state estimate. The columns do not have to be orthonormal, but the result depends on their order, see the extended help.
 - `measurement_model`: Any out-of-place [measurement model](@ref measurement_models) with additive noise. A [`LinearMeasurementModel`](@ref) performs the exact update for linear measurements. A [`DirectionalMeasurementModel`](@ref) uses sigma points only along the directions that enter the measurement function nonlinearly, while a [`UKFMeasurementModel`](@ref) uses sigma points of the full state.
 - `R1`: Covariance matrix of the dynamics noise, or a function `(x, u, p, t) -> R1`.
 - `d0`: Initial distribution of the state.
@@ -102,7 +140,10 @@ A direction ``v`` can be excluded from ``V`` if the Jacobian of the dynamics tim
 ## Choice of weights
 With [`TrivialParams`](@ref), the unscented transform estimates the mean of ``\\xi^2, \\xi \\sim \\mathcal{N}(0, 1)`` as `2nxn/(2nxn + 1)`. The error increases when `nxn` is reduced, for `nxn = 1` the estimate is 2/3. For `nxn ≤ 3`, the parameters `MerweParams(α = 1.0, β = 0.0, κ = 3.0 - nxn)` correspond to the exact second and fourth moments of ``\\xi`` along each direction in which the sigma points are placed.
 
-The matrix `V'*R*V` must be positive definite, where `R` is the covariance of the state. The sigma points depend on the choice of basis: two matrices `V` that span the same directions may result in different estimates for a nonlinear function.
+## Order and scaling of the directions
+The matrix `V'*R*V` must be positive definite, where `R` is the covariance of the state. The columns of `V` must thus be linearly independent, but they do not have to be orthonormal.
+
+The result depends on the order of the columns of `V`. The sigma points are placed using the Cholesky factor of `V'*R*V`, and a different order rotates the sigma points within the space spanned by the directions. The estimates are then different for nonlinear functions if `nxn > 1`, but no order is more accurate in general. The same applies to other changes of basis, with the exception of those for which column `j` of the new matrix is a linear combination of the columns `1:j` of `V`: scaling of the columns and orthonormalization by a QR factorization without column permutations do not affect the result.
 
 ## Example
 The nonlinearity below depends on the sum of the two state variables, which implies that no partitioning of the state variables reduces the number of sigma points, while a single direction is sufficient for the `DirectionalMUKF`.
@@ -246,24 +287,61 @@ function _directional_points(m, G, s)
     [i == 1 ? m : i <= nxn + 1 ? m + s*G[:, i-1] : m - s*G[:, i-1-nxn] for i in 1:2nxn+1]
 end
 
+# Values of f at the sigma points m, m ± s*G[:, j], as a collection of vectors, or as a matrix if f is a BatchedFunction
+@inline function _evaluate_points(f, m, G, s, x, w0, u, p, t)
+    map(zi -> _call_augmented(f, zi, x, w0, u, p, t), _directional_points(m, G, s))
+end
+@inline function _evaluate_points(f::BatchedFunction, m, G, s, x, w0, u, p, t)
+    Z = _directional_point_matrix(m, G, s)
+    Y = w0 === nothing ? f.batch(Z, u, p, t) : f.batch(_state_rows(Z, x), u, p, t, _noise_rows(Z, x, w0))
+    Y isa AbstractMatrix && size(Y, 2) == size(Z, 2) || throw(DimensionMismatch("The function `batch` of a BatchedFunction must return a matrix with $(size(Z, 2)) columns, one for each sigma point, got $(summary(Y))."))
+    _dense_matrix(Y)
+end
+
+@inline _directional_point_matrix(m, G::SMatrix, s) = hcat(_directional_points(m, G, s)...)
+_directional_point_matrix(m, G, s) = [m (m .+ s .* G) (m .- s .* G)]
+
 @inline _outer_points(Y::Tuple) = Base.tail(Y)
 _outer_points(Y::AbstractVector) = @view Y[2:end]
 
 @inline _symmetric_differences(Y::Tuple, ::SMatrix{<:Any,nxn}) where nxn = hcat(ntuple(i -> Y[1+i] - Y[1+nxn+i], Val(nxn))...)
 _symmetric_differences(Y, G) = (nxn = size(G, 2); reduce(hcat, [Y[1+i] - Y[1+nxn+i] for i in 1:nxn]))
 
+# Function values as a matrix
+@inline function _symmetric_differences(Y::StaticMatrix{<:Any,N}, ::SMatrix{<:Any,nxn}) where {N,nxn}
+    Y[:, StaticArrays.SUnitRange{2,nxn}()] - Y[:, StaticArrays.SUnitRange{nxn+2,nxn}()]
+end
+_symmetric_differences(Y::AbstractMatrix, G) = (nxn = size(G, 2); Y[:, 2:nxn+1] - Y[:, nxn+2:2nxn+1])
+@inline _outer_columns(Y::StaticMatrix{<:Any,N}) where N = Y[:, StaticArrays.SUnitRange{2,N-1}()]
+_outer_columns(Y::AbstractMatrix) = Y[:, 2:end]
+
 # Weighted mean and covariance of the propagated points. The mean is computed from deviations from the center point,
 # which avoids the cancellation of large terms when the spread is small. If the center weight of the covariance is negative,
 # the equivalent expression in terms of the same deviations is used for the covariance, for the same reason
+# sum(f, ::Tuple) calls mapfoldl, which is used also by loglik. With sum, predict! allocated memory if loglik was the first function to be compiled
+@inline _sum(f, Y::Tuple) = +(map(f, Y)...)
+_sum(f, Y) = sum(f, Y)
 @inline function _directional_moments(Y, W)
     Yo = _outer_points(Y)
-    δ = W.wmi*sum(y -> y - Y[1], Yo)
+    δ = W.wmi*_sum(y -> y - Y[1], Yo)
     m = Y[1] + δ
     if W.wc < 0
         c = W.wc + length(Yo)*W.wci - 2*W.wci/W.wmi
-        return m, W.wci*sum(y -> (y - Y[1])*(y - Y[1])', Yo) + c*δ*δ'
+        return m, W.wci*_sum(y -> (y - Y[1])*(y - Y[1])', Yo) + c*δ*δ'
     end
-    m, W.wc*(Y[1] - m)*(Y[1] - m)' + W.wci*sum(y -> (y - m)*(y - m)', Yo)
+    m, W.wc*(Y[1] - m)*(Y[1] - m)' + W.wci*_sum(y -> (y - m)*(y - m)', Yo)
+end
+
+@inline function _directional_moments(Y::AbstractMatrix, W)
+    Y1 = Y[:, 1]
+    D = _outer_columns(Y) .- Y1
+    δ = W.wmi*vec(sum(D, dims = 2))
+    if W.wc < 0
+        c = W.wc + size(D, 2)*W.wci - 2*W.wci/W.wmi
+        return Y1 + δ, W.wci*(D*D') + c*δ*δ'
+    end
+    D = D .- δ
+    Y1 + δ, W.wc*δ*δ' + W.wci*(D*D')
 end
 
 # G such that G*G' = R*V*inv(V'*R*V)*V'*R, i.e., the part of R that is correlated with V'x, and the Cholesky factor of V'*R*V
@@ -279,7 +357,7 @@ end
 @inline _project(J, G, U, V) = J - (J*(G/U'))*V'
 
 @inline function _directional_propagate(f, Ajac, x, w0, R, Rw, G, U, V, W, u, p, t)
-    Y = map(zi -> _call_augmented(f, zi, x, w0, u, p, t), _directional_points(_augment(x, w0), G, sqrt(W.W)))
+    Y = _evaluate_points(f, _augment(x, w0), G, sqrt(W.W), x, w0, u, p, t)
     m, S = _directional_moments(Y, W)
     if size(G, 1) > size(G, 2)
         J = get_mat(Ajac, x, u, p, t)
@@ -292,7 +370,7 @@ end
     A = get_mat(f.A, x, u, p, t)
     B = get_mat(f.B, x, u, p, t)
     s = sqrt(W.W)
-    D = map(zi -> _call_augmented(f.d, zi, x, w0, u, p, t), _directional_points(_augment(x, w0), G, s))
+    D = _evaluate_points(f.d, _augment(x, w0), G, s, x, w0, u, p, t)
     d, Sdd = _directional_moments(D, W)
     Szd = G*_symmetric_differences(D, G)'*(W.wci*s) # cov(z, d)
     if w0 === nothing
@@ -319,10 +397,10 @@ g(x, u, p, t) = C x + g_n(V^T x, u, p, t)
 The measurement update uses `2nxn + 1` sigma points, where `nxn` is the number of columns of `V`, and propagates the remaining covariance with the Jacobian of ``g``, in the same way as the prediction of the [`DirectionalMUKF`](@ref). The model can be used with any Kalman-type filter that stores the mean and the covariance matrix of the state, i.e., not with square-root filters, the [`EnsembleKalmanFilter`](@ref) and the UKF for DAE systems.
 
 # Arguments
-- `measurement`: The out-of-place measurement function ``g`` of the full state, `measurement(x, u, p, t)`.
+- `measurement`: The out-of-place measurement function ``g`` of the full state, `measurement(x, u, p, t)`. A [`BatchedFunction`](@ref) is evaluated at all sigma points in one call.
 - `R2`: Covariance matrix of the measurement noise, or a function `(x, u, p, t) -> R2`.
 - `ny`: Number of outputs.
-- `V`: Matrix of size `nx × nxn` with linearly independent columns, or a function `(x, u, p, t) -> V` that is evaluated at the mean of the state estimate. The directions are those that enter the measurement function nonlinearly, they are in general different from the directions of the dynamics. The matrix `V'R*V` must be positive definite, where `R` is the covariance matrix of the state estimate.
+- `V`: Matrix of size `nx × nxn` with linearly independent columns, or a function `(x, u, p, t) -> V` that is evaluated at the mean of the state estimate. The directions are those that enter the measurement function nonlinearly, they are in general different from the directions of the dynamics. The matrix `V'R*V` must be positive definite, where `R` is the covariance matrix of the state estimate. The result depends on the order of the columns, see the extended help of [`DirectionalMUKF`](@ref).
 - `Cjac`: Jacobian of `measurement` with respect to the state, a function `(x, u, p, t) -> C`, or a matrix. It is only used along directions orthogonal to the columns of `V`, terms that depend on `V'x` may thus be omitted. The default is to use ForwardDiff.
 - `weight_params`: Unscented-transform parameters, see the extended help of [`DirectionalMUKF`](@ref) for the choice when `nxn` is small.
 """
@@ -352,7 +430,7 @@ function output_moments(kf, model::DirectionalMeasurementModel, u, p, t, R2)
     G, U = _directional_factor(R*V, V, kf.t)
     W = UKFWeights(model.weight_params, size(V, 2), eltype(x))
     s = sqrt(W.W)
-    Y = map(xi -> model.measurement(xi, u, p, t), _directional_points(x, G, s))
+    Y = _evaluate_points(model.measurement, x, G, s, x, nothing, u, p, t)
     ŷ, S = _directional_moments(Y, W)
     Pxy = G*_symmetric_differences(Y, G)'*(W.wci*s)
     if size(G, 1) > size(G, 2)

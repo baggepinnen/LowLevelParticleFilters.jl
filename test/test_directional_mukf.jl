@@ -315,6 +315,91 @@ end
     @test_throws ArgumentError DirectionalMUKF(; dynamics = fw, V = eye(4), aug...)
 end
 
+@testset "BatchedFunction" begin
+    col(f) = (X, u, p, t, W...) -> reduce(hcat, [f(X[:, i], u, p, t, map(W -> W[:, i], W)...) for i in axes(X, 2)])
+    static(f) = (X, u, p, t, W...) -> hcat(ntuple(i -> f(X[:, i], u, p, t, map(W -> W[:, i], W)...), Val(size(X, 2)))...)
+    # The function d in terms of matrices
+    db(X, u, p, t) = (sin.(X[1, :] + direction(u)*X[3, :]) .* (1 .+ X[2, :].^2))'
+    g(x, u, p, t) = SA[(x[1] - x[4])^2 + x[2] + u[1], x[3] - x[2]]
+    gb(X, u, p, t) = [((X[1, :] - X[4, :]).^2 + X[2, :] .+ u[1])'; (X[3, :] - X[2, :])']
+    Vy = SA[1.0; 0; 0; -1;;]
+    vec_(f) = (args...) -> Vector(f(args...))
+    step!(kf, u, y) = (correct!(kf, u, y); predict!(kf, u); nothing)
+    measure(kf, u, y) = (step!(kf, u, y); @allocated step!(kf, u, y))
+    for weight_params in (TrivialParams(), MerweParams(α = 1.0, β = 0.0, κ = 1.0))
+        mmg = DirectionalMeasurementModel(g, R2; ny = 2, V = Vy, weight_params)
+        ref = forward_trajectory(DirectionalMUKF(; dynamics = f, V, measurement_model = mmg, common..., weight_params), u, y)
+        for dynamics in (BatchedFunction(static(f)), BatchedFunction(static(f), f), PartiallyLinearDynamics(A, B, BatchedFunction(db), c), PartiallyLinearDynamics(A, B, BatchedFunction(db, d), c)),
+            measurement in (BatchedFunction(gb), BatchedFunction(gb, g))
+            mmb = DirectionalMeasurementModel(measurement, R2; ny = 2, V = Vy, weight_params)
+            kfb = DirectionalMUKF(; dynamics, V, measurement_model = mmb, common..., weight_params)
+            @test same(ref, forward_trajectory(kfb, u, y))
+            @test measure(kfb, u[1], y[1]) == 0
+        end
+        # Arrays with dynamic size
+        dynamic = (; V = (args...) -> Matrix{Float64}(V(args...)), R1 = Matrix(R1), d0 = SimpleMvNormal(Vector(d0.μ), Matrix(R0)), nu = 1, Ts, weight_params,
+            measurement_model = DirectionalMeasurementModel(BatchedFunction(Matrix ∘ gb), Matrix(R2); ny = 2, V = Matrix(Vy), weight_params))
+        for dynamics in (BatchedFunction(col(vec_(f))), PartiallyLinearDynamics((a...) -> Matrix(A(a...)), Matrix(B), BatchedFunction(db), Vector(c)))
+            @test same(ref, forward_trajectory(DirectionalMUKF(; dynamics, dynamic...), u, Vector.(y)))
+        end
+    end
+    # Negative center weight of the covariance
+    negative = map((PartiallyLinearDynamics(A, B, d, c), PartiallyLinearDynamics(A, B, BatchedFunction(db), c), BatchedFunction(static(f)))) do dynamics
+        kf = DirectionalMUKF(; dynamics, V, measurement_model = mm, common..., weight_params = MerweParams(α = 1.0, β = 0.0, κ = -0.5))
+        predict!(kf, u[1])
+        kf
+    end
+    for kf in negative[2:3]
+        @test kf.x ≈ negative[1].x
+        @test kf.R ≈ negative[1].R
+    end
+    # The function is evaluated once per time step with all sigma points
+    sizes = Tuple{Int,Int}[]
+    counted = BatchedFunction((X, u, p, t) -> (push!(sizes, size(X)); static(f)(X, u, p, t)), f)
+    predict!(DirectionalMUKF(; dynamics = counted, V, measurement_model = mm, common...), u[1])
+    @test sizes == [(4, 5)]
+    # A vector-valued function with a single output returned as a row vector, simulation, multi-step prediction and other filters
+    kfb = DirectionalMUKF(; dynamics = PartiallyLinearDynamics(A, B, BatchedFunction(db), c), V, measurement_model = mm, common...)
+    @test simulate(kfb, u; dynamics_noise = false, measurement_noise = false, sample_initial = false)[1] ≈ simulate(kf, u; dynamics_noise = false, measurement_noise = false, sample_initial = false)[1]
+    @test multistep_sse(kfb, u, y; h = 2) ≈ multistep_sse(kf, u, y; h = 2)
+    ukf(f, g) = UnscentedKalmanFilter(f, g, R1, R2, d0; nu = 1, ny = 2, Ts)
+    @test same(forward_trajectory(ukf(f, g), u, y), forward_trajectory(ukf(BatchedFunction(static(f)), BatchedFunction(gb)), u, y))
+    # Noise as an argument
+    dw(x, u, p, t, w) = SA[sin(x[1] + direction(u)*x[3] + 0.5w[1])*(1 + x[2]^2)]
+    dwb(X, u, p, t, W) = (sin.(X[1, :] + direction(u)*X[3, :] + 0.5W[1, :]) .* (1 .+ X[2, :].^2))'
+    Bw = SA[0.1 0; 0 0.2; 0 0; 0.3 1.0]
+    fw(x, u, p, t, w) = A(x, u, p, t)*x + c + Bw*w + B*dw(x, u, p, t, w)
+    Vw(x, u, p, t) = SA[1 0; 0 1; direction(u) 0; 0 0; 0.5 0; 0 0]
+    aug = (; V = Vw, measurement_model = mm, R1 = SA[0.1 0.02; 0.02 0.05], d0, nu = 1, Ts, augmented_dynamics = true)
+    ref = forward_trajectory(DirectionalMUKF(; dynamics = fw, aug...), u, y)
+    for dynamics in (BatchedFunction(static(fw)), BatchedFunction(static(fw), fw), PartiallyLinearDynamics(A, B, BatchedFunction(dwb), c; Bw))
+        kfb = DirectionalMUKF(; dynamics, aug...)
+        @test same(ref, forward_trajectory(kfb, u, y))
+        @test measure(kfb, u[1], y[1]) == 0
+    end
+    kfb = DirectionalMUKF(; dynamics = BatchedFunction(col(vec_(fw))), aug..., V = (a...) -> Matrix{Float64}(Vw(a...)), measurement_model = LinearMeasurementModel(Matrix(C), 0, Matrix(R2)), R1 = Matrix(aug.R1), d0 = SimpleMvNormal(Vector(d0.μ), Matrix(R0)))
+    @test same(ref, forward_trajectory(kfb, u, Vector.(y)))
+
+    # Float32 is preserved
+    d32 = SimpleMvNormal(Float32.(d0.μ), Float32.(R0))
+    kfb = DirectionalMUKF(; dynamics = BatchedFunction((X, u, p, t) -> sin.(X)), V = SMatrix{4,4}(1.0f0I), measurement_model = LinearMeasurementModel(Float32.(C), 0, Float32.(R2)), R1 = Float32.(R1), d0 = d32, nu = 0)
+    predict!(kfb, SA[0f0])
+    @test kfb.x isa SVector{4,Float32}
+    @test_throws ArgumentError DirectionalMUKF(; dynamics = BatchedFunction(static(f), (dx, x, u, p, t) -> nothing), V, measurement_model = mm, common...)
+    @test_throws DimensionMismatch predict!(DirectionalMUKF(; dynamics = BatchedFunction((X, u, p, t) -> X[:, 1], f), V, measurement_model = mm, common...), u[1])
+end
+
+@testset "Order, scaling and orthonormalization of the directions" begin
+    V0 = V(d0.μ, SA[0.7], nothing, 0)
+    predicted(V) = (kf = DirectionalMUKF(; dynamics = f, V, measurement_model = mm, common...); predict!(kf, SA[0.7]); kf)
+    ref = predicted(V0)
+    for V in (V0*Diagonal(SA[-3.0, 0.2]), V0*SA[2.0 1.0; 0 0.5], SMatrix{4,2}(Matrix(qr(Matrix(V0)).Q)))
+        @test predicted(V).x ≈ ref.x
+        @test predicted(V).R ≈ ref.R
+    end
+    @test !isapprox(predicted(V0[:, SA[2, 1]]).x, ref.x; rtol = 1e-6)
+end
+
 @testset "Errors" begin
     @test_throws ArgumentError DirectionalMUKF(; dynamics = pld, V, measurement_model = mm, common..., Ajac = eye(4))
     @test_throws ArgumentError DirectionalMUKF(; dynamics = (dx, x, u, p, t) -> nothing, V, measurement_model = mm, common...)
