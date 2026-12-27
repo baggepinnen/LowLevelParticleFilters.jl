@@ -405,6 +405,23 @@ end
     # The object is classified as out-of-place also if the method of single has optional or restricted arguments
     single(x::SVector, u, p, t, w = nothing) = f(x, u, p, t)
     @test same(forward_trajectory(ukf(f, g), u, y), forward_trajectory(ukf(BatchedFunction(static(f), single), g), u, y))
+    # The example of the docstring, the same code for scalars and for one vector per state variable
+    function substeps(x, v, u)
+        h = 0.01
+        for _ in 1:100
+            a = @. clamp(u[1] - x - 2v, -1, 1)
+            v = @. v + h*a
+            x = @. x + h*v
+        end
+        x, v
+    end
+    single2(x, u, p, t) = SVector(substeps(x[1], x[2], u))
+    batch2(X, u, p, t) = ((x, v) = substeps(X[1, :], X[2, :], u); [x'; v'])
+    kf2(dynamics) = DirectionalMUKF(; dynamics, V = SA[1.0 0; 0 1], measurement_model = LinearMeasurementModel(SA[1.0 0], 0, SA[0.01;;]), R1 = SA[0.01 0; 0 0.01], d0 = SimpleMvNormal(SA[0.0, 0.0], SA[1.0 0; 0 1]), nu = 1)
+    u2, y2 = [SA[2.0*(-1)^(k÷5)] for k in 1:20], [SA[sin(k/3)] for k in 1:20]
+    for dynamics in (BatchedFunction(batch2, single2), BatchedFunction(batch2))
+        @test same(forward_trajectory(kf2(single2), u2, y2), forward_trajectory(kf2(dynamics), u2, y2))
+    end
     @test_throws DimensionMismatch BatchedFunction((X, u, p, t) -> [X -X])(d0.μ, u[1], nothing, 0)
     @test_throws DimensionMismatch predict!(DirectionalMUKF(; dynamics = BatchedFunction((X, u, p, t) -> X[:, 1], f), V, measurement_model = mm, common...), u[1])
 end

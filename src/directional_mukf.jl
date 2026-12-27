@@ -16,6 +16,29 @@ The object is callable as an out-of-place function of a single state vector, and
 # Nonlinear function x -> [sin(x[1] + x[2])]
 d = BatchedFunction((X, u, p, t) -> sin.(X[1, :] + X[2, :])')
 ```
+
+# Performance
+A function `batch` that calls a function of a single state vector for each column of `X` has the same cost as one call per sigma point. The execution time is reduced if the calculations are vectorized over the sigma points, i.e., if each state variable is represented by a vector with one element per sigma point (a row of `X`). The improvement is largest for functions with a long sequence of scalar operations, e.g., dynamics with many integration steps or controller updates per sample interval. Functions that are inexpensive or already vectorized for a single point may not improve at all. Conditions that depend on the state are written with `ifelse` rather than branches.
+
+With broadcasting, the same code can be used for a single point and for all points:
+```julia
+# Double integrator with a saturated state feedback, many controller updates per sample interval
+function substeps(x, v, u)
+    h = 0.01
+    for _ in 1:100
+        a = @. clamp(u[1] - x - 2v, -1, 1)
+        v = @. v + h*a
+        x = @. x + h*v
+    end
+    x, v
+end
+single(x, u, p, t) = SVector(substeps(x[1], x[2], u))         # Scalar state variables
+function batch(X, u, p, t)
+    x, v = substeps(X[1, :], X[2, :], u)                      # One vector per state variable
+    [x'; v']
+end
+dynamics = BatchedFunction(batch, single)
+```
 """
 struct BatchedFunction{BT,ST}
     batch::BT
