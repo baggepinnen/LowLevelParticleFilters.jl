@@ -401,15 +401,15 @@ measurement(model::LinearMeasurementModel) = model
 
 ## IEKF measurement model ======================================================
 
-struct IEKFMeasurementModel{IPM,MT,RT,CJ,R12T,CAT} <: AbstractMeasurementModel
+struct IEKFMeasurementModel{IPM,MT,RT,CJ,R12T,ST,ET,CAT} <: AbstractMeasurementModel
     measurement::MT
     R2::RT
     ny::Int
     Cjac::CJ
     R12::R12T
-    step::Real # (0.,1.) step size in the gauss-newton method
+    step::ST # (0.,1.) step size in the gauss-newton method
     maxiters::Int # maximum number of iterations
-    epsilon::Real # convergence criterion
+    epsilon::ET # convergence criterion
     cache::CAT
 end
 
@@ -449,6 +449,8 @@ IEKFMeasurementModel{IPM}(
     typeof(R2),
     typeof(Cjac),
     typeof(R12),
+    typeof(step),
+    typeof(epsilon),
     typeof(cache),
 }(
     measurement,
@@ -501,6 +503,8 @@ function IEKFMeasurementModel{T,IPM}(
         typeof(R2),
         typeof(Cjac),
         typeof(R12),
+        typeof(step),
+        typeof(epsilon),
         typeof(nothing),
     }(
         measurement,

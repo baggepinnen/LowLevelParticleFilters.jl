@@ -1,0 +1,48 @@
+module StaticAllocationTests # Separate namespace, since the file defines constants
+using LowLevelParticleFilters, SeeToDee, StaticArrays, LinearAlgebra, Test
+using LowLevelParticleFilters: SimpleMvNormal
+
+const R1 = SA[0.1 0.02; 0.02 0.1]
+const R2 = SA[0.1 0.0; 0.0 0.2]
+const d0 = SimpleMvNormal(SA[1.0, 1.0], R1)
+const u = SA[0.1]
+const y = SA[1.5, 0.5]
+
+continuous_dynamics(x, u, p, t) = SA[-0.1x[1] + 0.1x[2] + u[1], -0.2sin(x[2])]
+measurement(x, u, p, t) = SA[x[1]^2 + x[2], sin(x[1])]
+
+predict_allocations(kf) = (predict!(kf, u); @allocated predict!(kf, u))
+correct_allocations(kf) = (correct!(kf, u, y, nothing, 0.0); @allocated correct!(kf, u, y, nothing, 0.0))
+
+@testset "UnscentedKalmanFilter with a SeeToDee integrator" begin
+    dynamics = SeeToDee.Rk4(continuous_dynamics, 0.1)
+    @test dynamics isa Function # Julia does not by default specialize on arguments of this type
+    kf = UnscentedKalmanFilter(dynamics, measurement, R1, R2, d0; nu = 1, ny = 2)
+    @test predict_allocations(kf) == 0
+end
+
+@testset "IEKFMeasurementModel, R12 = $R12" for R12 in (nothing, 0.1R1)
+    mm = IEKFMeasurementModel{Float64,false}(measurement, R2; nx = 2, ny = 2, R12)
+    @test all(isconcretetype, fieldtypes(typeof(mm)))
+    kf = ExtendedKalmanFilter(continuous_dynamics, mm, R1, d0; nu = 1)
+    @test correct_allocations(kf) == 0
+end
+
+@testset "The keyword argument dynamics overrides the dynamics of the filter, IPD = $IPD, AUGD = $AUGD" for IPD in (false, true), AUGD in (false, true)
+    function make_dynamics(a)
+        f(x, u, p, t) = a*x + SA[0.0, u[1]]
+        f(x, u, p, t, w) = f(x, u, p, t) + w
+        f!(xp, x, u, p, t, w...) = (xp .= f(SVector{2}(x), u, p, t, SVector{2}.(w)...); nothing)
+        IPD ? f! : f
+    end
+    R1i, d0i = IPD ? (Matrix(R1), SimpleMvNormal(Vector(d0.μ), Matrix(d0.Σ))) : (R1, d0)
+    make_filter(a) = UnscentedKalmanFilter{IPD,false,AUGD,false}(make_dynamics(a), measurement, R1i, R2, d0i; nu = 1, ny = 2)
+    kf, kf_ref = make_filter(0.9), make_filter(0.5)
+    predict!(kf, u; dynamics = make_dynamics(0.5))
+    predict!(kf_ref, u)
+    @test kf.x ≈ kf_ref.x
+    @test kf.R ≈ kf_ref.R
+    @test kf.x ≈ 0.5d0.μ + SA[0.0, u[1]]
+end
+
+end
