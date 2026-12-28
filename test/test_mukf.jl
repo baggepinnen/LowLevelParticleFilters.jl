@@ -774,6 +774,18 @@ end
         @test counter[] == evaluations
     end
 
+    # The covariances are computed with the precision of the weights, also if the matrices are of lower precision.
+    # Two almost identical measurements with low measurement noise result in an innovation covariance that is not
+    # positive definite in Float32
+    C32 = SA[1f0; 1.0001f0;;]
+    for shared in (true, false)
+        f = MUKF(; dynamics = (xn, u, p, t) -> SA[0f0, 0f0], nl_measurement_model = RBMeasurementModel((xn, u, p, t) -> SA[0f0, 0f0], SMatrix{2,2}(1f-9I), 2),
+            A = C32, Cl = C32, R1 = SMatrix{2,2}(1f-9I), d0 = LowLevelParticleFilters.SimpleMvNormal(SA[0f0, 0f0], SMatrix{2,2}(1f0I)),
+            nxn = 1, nu = 0, ny = 2, shared_A = shared, shared_Cl = shared)
+        ret = correct!(f, SA{Float32}[], SA[0f0, 0f0])
+        @test eigmin(Symmetric(Matrix(ret.S))) ≈ 1e-9 rtol=1e-2
+    end
+
     # Cl may be shared also when the dynamics is linearized for each sigma point
     f_full(x, u, p, t) = d_sh(x[SA[1, 2]], u, p, t) + static(A0) * x[SA[3, 4, 5]]
     compare_shared_cl(MUKF, LinearizedDynamics(f_full), mm_s, Cs, static; A = nothing)

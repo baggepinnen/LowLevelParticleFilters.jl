@@ -170,7 +170,7 @@ where ``x^n`` is the nonlinear substate and ``x^l`` is the linear substate. This
 * `n_inds`: Optional index vector for nonlinear state elements in full state vector (default: `1:nxn`). Allows arbitrary state ordering.
 * `l_inds`: Optional index vector for linear state elements in full state vector (default: `nxn+1:nx`). Must be provided together with `n_inds`.
 * `shared_A`: If `true`, `A` is the same for all sigma points, i.e., independent of ``x^n``. The prediction step then evaluates `A` and the matrix products that contain `A` once per time step instead of once per sigma point, which reduces the computational cost without changing the result. The default is `true` when `A` is a matrix or a three-dimensional array (time-varying matrix), and `false` when `A` is a function. Set `shared_A = true` when `A` is a function `A(xn, u, p, t)` that depends on `u`, `p` and `t` only. The function is then called with the mean of ``x^n`` as first argument, and the result is incorrect if the function depends on this argument. Must not be `true` when `dynamics` is a [`LinearizedDynamics`](@ref).
-* `shared_Cl`: The corresponding option for `Cl`. If `true`, `Cl` is independent of ``x^n``, and the measurement update evaluates `Cl` and the matrix products that contain `Cl` once instead of once per sigma point. The default is `true` when `Cl` is a matrix or a three-dimensional array, and `false` when `Cl` is a function. Set `shared_Cl = true` when `Cl` is a function `Cl(xn, u, p, t)` that depends on `u`, `p` and `t` only. May be combined with [`LinearizedDynamics`](@ref).
+* `shared_Cl`: The corresponding option for `Cl`. If `true`, `Cl` is independent of ``x^n``, and the measurement update evaluates `Cl` and the contribution of the conditional covariance of ``x^l`` to the innovation covariance once instead of once per sigma point. The default is `true` when `Cl` is a matrix or a three-dimensional array, and `false` when `Cl` is a function. Set `shared_Cl = true` when `Cl` is a function `Cl(xn, u, p, t)` that depends on `u`, `p` and `t` only. May be combined with [`LinearizedDynamics`](@ref).
 """
 mutable struct MUKF{IPD,IPM,DT,MMT,AT,CLT,R1T,D0T,XNT,XT,RT,TS,PARAMS,WP,NT,SPC,SPC2,PRED_C,CORR_C,NINDS,LINDS,LSM,SHA,SHC} <:
                AbstractKalmanFilter
@@ -658,7 +658,7 @@ function predict!(
 
     if f.shared_A isa Val{true}
         # The weighted average of A_i is A and Cov[A_i Γ^(1/2)] = 0
-        G = convert(eltype(G_matrices), A) # Same type as in the general case below
+        G = one(W.wm) .* convert(eltype(G_matrices), A) # Same type and precision as in the general case below
         P_analytic = G * Γ_curr * G'
     else
         # Compute weighted average of G matrices for analytic term
@@ -735,23 +735,19 @@ function correct!(
     Cl_matrices = f.correct_cache.Cl_matrices
 
     if f.shared_Cl isa Val{true}
-        # Cl_i = Cl for all sigma points, the products Cl*μl and Cl*L are thus common to all yi
-        Cl = get_mat(f.Cl, sp[1], u, p, t)
-        Clμl = Cl * μl
-        ClL = Cl * L
+        Cl = get_mat(f.Cl, sp[1], u, p, t) # Cl_i = Cl for all sigma points
     end
 
     @inbounds for i in eachindex(sp, Y_meas, X_full, Cl_matrices)
-        δn = sp[i] .- μn
-        νB = μl .+ L * δn
+        νB = μl .+ L * (sp[i] .- μn)
 
         if f.shared_Cl isa Val{true}
-            Y_meas[i] = uncoupled_measurement(f, sp[i], u, p, t) .+ Clμl .+ ClL * δn
+            Cl_i = Cl
         else
             Cl_i = get_mat(f.Cl, sp[i], u, p, t)
             Cl_matrices[i] = Cl_i
-            Y_meas[i] = uncoupled_measurement(f, sp[i], u, p, t) .+ Cl_i * νB
         end
+        Y_meas[i] = uncoupled_measurement(f, sp[i], u, p, t) .+ Cl_i * νB
 
         # Store full state vector for cross-covariance
         # Need to construct rather than mutate for SVectors
@@ -783,7 +779,7 @@ function correct!(
 
     if f.shared_Cl isa Val{true}
         # The weighted average of Cl_i is Cl and Cov[Cl_i Γ^(1/2)] = 0
-        Cl_avg = convert(eltype(Cl_matrices), Cl) # Same type as in the general case below
+        Cl_avg = one(W.wm) .* convert(eltype(Cl_matrices), Cl) # Same type and precision as in the general case below
         S = S .+ Cl_avg * Γ_curr * Cl_avg' .+ R2_mat
     else
         # Compute weighted average of Cl matrices for analytic term
