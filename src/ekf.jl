@@ -125,8 +125,10 @@ function Base.getproperty(ekf::EKF, s::Symbol) where EKF <: AbstractExtendedKalm
     error("$(typeof(ekf)) has no property named $s")
 end
 
-function Base.setproperty!(ekf::ExtendedKalmanFilter, s::Symbol, val)
+function Base.setproperty!(ekf::AbstractExtendedKalmanFilter, s::Symbol, val)
     s ∈ fieldnames(typeof(ekf)) && return setfield!(ekf, s, val)
+    mm = getfield(ekf, :measurement_model)
+    s ∈ fieldnames(typeof(mm)) && return setproperty!(mm, s, val) # Same precedence as in getproperty
     setproperty!(getfield(ekf, :kf), s, val) # Forward to inner filter
 end
 

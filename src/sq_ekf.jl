@@ -135,11 +135,6 @@ function Base.getproperty(sekf::SEKF, s::Symbol) where SEKF <: SqExtendedKalmanF
     error("$(typeof(sekf)) has no property named $s")
 end
 
-function Base.setproperty!(sekf::SqExtendedKalmanFilter, s::Symbol, val)
-    s ∈ fieldnames(typeof(sekf)) && return setfield!(sekf, s, val)
-    setproperty!(getfield(sekf, :kf), s, val) # Forward to inner filter
-end
-
 function Base.propertynames(sekf::SEKF, private::Bool=false) where SEKF <: SqExtendedKalmanFilter
     return (fieldnames(SEKF)..., propertynames(sekf.kf, private)...)
 end
