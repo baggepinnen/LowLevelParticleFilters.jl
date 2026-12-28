@@ -448,3 +448,68 @@ end
 
     @info "Estimation-error variances:" var_with_r12 var_without_r12 var_ukf_r12 var_linear_r12 var_iekf_r12
 end
+
+
+@testset "Square-root filters with LinearMeasurementModel" begin
+    A = SA[0.9 0.1; 0 0.8]
+    B = SA[0.0; 1.0;;]
+    dynamics(x, u, p, t) = A*x .+ 0.1 .* sin.(x) .+ B*u
+    varying(M) = (x, u, p, t) -> (1 + 0.1sin(t))*M
+    for convert_array in (identity, Array), time_varying in (false, true)
+        a = convert_array
+        R1, R2, R0 = a(SA[0.1 0.01; 0.01 0.1]), a(SA[0.2 0.05; 0.05 0.3]), a(SA[1.0 0.2; 0.2 1.0])
+        C, D = a(SA[1.0 0; 0.5 1]), a(SA[0.3; 0.0;;])
+        d0 = LLPF.SimpleMvNormal(a(SA[0.5, 0.0]), R0)
+        mm = time_varying ? LinearMeasurementModel(varying(C), varying(D), R2) : LinearMeasurementModel(C, D, R2)
+        u = [a(SA[sin(0.3k)]) for k in 1:50]
+        y = [a(SA[cos(0.2k), sin(0.1k)]) for k in 1:50]
+        reference = forward_trajectory(ExtendedKalmanFilter(dynamics, mm, R1, d0; nu = 1), u, y)
+        sol = forward_trajectory(SqExtendedKalmanFilter(dynamics, mm, R1, d0; nu = 1), u, y)
+        @test sol.ll ≈ reference.ll
+        @test sol.xt ≈ reference.xt
+        @test [R'R for R in sol.Rt] ≈ reference.Rt
+        @test smooth(sol).xT ≈ smooth(reference).xT
+        @test smooth(sol).RT ≈ smooth(reference).RT
+
+        # Linear filter with a measurement model as argument
+        kf = KalmanFilter(a(A), a(B), C, D, R1, R2, d0)
+        sqkf = SqKalmanFilter(a(A), a(B), C, D, R1, R2, d0)
+        # R2 differs from the matrix of the measurement model
+        ret = correct!(kf, mm, u[1], y[1], nothing, 1.0; R2 = 2R2)
+        for R2i in (2R2, UpperTriangular(cholesky(2R2).U))
+            reset!(sqkf)
+            retsq = correct!(sqkf, mm, u[1], y[1], nothing, 1.0; R2 = R2i)
+            @test retsq.ll ≈ ret.ll
+            @test retsq.K ≈ ret.K
+            @test sqkf.x ≈ kf.x
+            @test sqkf.R'sqkf.R ≈ kf.R
+        end
+
+        # Default values of p and t, after one prediction such that t is nonzero, and matrices provided as keyword arguments
+        mmp = LinearMeasurementModel((x, u, p, t) -> (p.gain + t)*C, D, R2)
+        p = (; gain = 0.5)
+        for filter in (SqKalmanFilter(a(A), a(B), C, D, R1, R2, d0; p), SqExtendedKalmanFilter(dynamics, mm, R1, d0; nu = 1, p))
+            linear = filter isa SqKalmanFilter
+            ref = linear ? KalmanFilter(a(A), a(B), C, D, R1, R2, d0; p) : ExtendedKalmanFilter(dynamics, mm, R1, d0; nu = 1, p)
+            for f in (filter, ref)
+                predict!(f, u[1])
+            end
+            @test correct!(filter, mmp, u[1], y[1]).ll ≈ correct!(ref, mmp, u[1], y[1]).ll
+            @test filter.x ≈ ref.x
+            @test correct!(filter, mm, u[1], y[1]; Ct = 2C, Dt = 3D).ll ≈ correct!(ref, mm, u[1], y[1]; Ct = 2C, Dt = 3D).ll
+            @test filter.x ≈ ref.x
+        end
+
+        # More measurements than state variables, and an IndexingMatrix
+        CI = IndexingMatrix(a(SA[1, 2, 1]), 2)
+        mmi = LinearMeasurementModel(CI, 0, a(SMatrix{3,3}(0.2I)))
+        reset!(kf); reset!(sqkf)
+        yi = a(SA[0.1, 0.2, 0.3])
+        @test correct!(sqkf, mmi, u[1], yi).ll ≈ correct!(kf, mmi, u[1], yi).ll
+        @test sqkf.x ≈ kf.x
+        @test sqkf.R'sqkf.R ≈ kf.R
+
+        mm12 = LinearMeasurementModel(C, D, R2; R12 = R2)
+        @test_throws "R12" correct!(sqkf, mm12, u[1], y[1], nothing, 1.0)
+    end
+end
