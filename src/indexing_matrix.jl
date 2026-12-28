@@ -84,7 +84,7 @@ end
         # for (i, idx) in enumerate(I.indices)
         #     result[:, idx] .+= M[:, i]
         # end
-        Base.Cartesian.@nexprs $R i -> result[:, I.indices[i]] .+= M[:, i]
+        Base.Cartesian.@nexprs $C1 i -> result[:, I.indices[i]] .+= M[:, i]
         return SMatrix{$R, $C, $MT, $L}(result)
     end
 end

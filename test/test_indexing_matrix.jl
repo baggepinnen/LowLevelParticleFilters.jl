@@ -53,6 +53,15 @@ using LowLevelParticleFilters: ncols
         @test result2[:, 2] == M[:, 3]
     end
     
+    @testset "Matrix Multiplication (Right), static" begin
+        for (indices, n) in ((SA[1, 2, 1], 2), (SA[3, 1], 3), (SA[2, 3, 1], 3)), rows in (1, 2, 4)
+            I = IndexingMatrix(indices, n)
+            M = SMatrix{rows,length(indices)}(reshape(1.0:rows*length(indices), rows, :))
+            @test M * I == Matrix(M)*Matrix(I)
+            @test M * I isa SMatrix{rows,n}
+        end
+    end
+
     # @testset "Row Vector Multiplication" begin
     #     I = IndexingMatrix([2, 3, 1], 3)
     #     v = [10, 20, 30]

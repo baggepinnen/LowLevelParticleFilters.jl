@@ -474,8 +474,9 @@ end
         # Linear filter with a measurement model as argument
         kf = KalmanFilter(a(A), a(B), C, D, R1, R2, d0)
         sqkf = SqKalmanFilter(a(A), a(B), C, D, R1, R2, d0)
-        ret = correct!(kf, mm, u[1], y[1], nothing, 1.0)
-        for R2i in (R2, UpperTriangular(cholesky(R2).U))
+        # R2 differs from the matrix of the measurement model
+        ret = correct!(kf, mm, u[1], y[1], nothing, 1.0; R2 = 2R2)
+        for R2i in (2R2, UpperTriangular(cholesky(2R2).U))
             reset!(sqkf)
             retsq = correct!(sqkf, mm, u[1], y[1], nothing, 1.0; R2 = R2i)
             @test retsq.ll ≈ ret.ll
@@ -484,11 +485,29 @@ end
             @test sqkf.R'sqkf.R ≈ kf.R
         end
 
-        # Default values of p and t
-        for filter in (SqKalmanFilter(a(A), a(B), C, D, R1, R2, d0), SqExtendedKalmanFilter(dynamics, mm, R1, d0; nu = 1))
-            reset!(kf)
-            @test correct!(filter, mm, u[1], y[1]).ll ≈ correct!(kf, mm, u[1], y[1]).ll
+        # Default values of p and t, after one prediction such that t is nonzero, and matrices provided as keyword arguments
+        mmp = LinearMeasurementModel((x, u, p, t) -> (p.gain + t)*C, D, R2)
+        p = (; gain = 0.5)
+        for filter in (SqKalmanFilter(a(A), a(B), C, D, R1, R2, d0; p), SqExtendedKalmanFilter(dynamics, mm, R1, d0; nu = 1, p))
+            linear = filter isa SqKalmanFilter
+            ref = linear ? KalmanFilter(a(A), a(B), C, D, R1, R2, d0; p) : ExtendedKalmanFilter(dynamics, mm, R1, d0; nu = 1, p)
+            for f in (filter, ref)
+                predict!(f, u[1])
+            end
+            @test correct!(filter, mmp, u[1], y[1]).ll ≈ correct!(ref, mmp, u[1], y[1]).ll
+            @test filter.x ≈ ref.x
+            @test correct!(filter, mm, u[1], y[1]; Ct = 2C, Dt = 3D).ll ≈ correct!(ref, mm, u[1], y[1]; Ct = 2C, Dt = 3D).ll
+            @test filter.x ≈ ref.x
         end
+
+        # More measurements than state variables, and an IndexingMatrix
+        CI = IndexingMatrix(a(SA[1, 2, 1]), 2)
+        mmi = LinearMeasurementModel(CI, 0, a(SMatrix{3,3}(0.2I)))
+        reset!(kf); reset!(sqkf)
+        yi = a(SA[0.1, 0.2, 0.3])
+        @test correct!(sqkf, mmi, u[1], yi).ll ≈ correct!(kf, mmi, u[1], yi).ll
+        @test sqkf.x ≈ kf.x
+        @test sqkf.R'sqkf.R ≈ kf.R
 
         mm12 = LinearMeasurementModel(C, D, R2; R12 = R2)
         @test_throws "R12" correct!(sqkf, mm12, u[1], y[1], nothing, 1.0)

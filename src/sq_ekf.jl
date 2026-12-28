@@ -225,8 +225,8 @@ function correct!(kf::SqExtendedKalmanFilter, measurement_model::EKFMeasurementM
 end
 
 """
-    correct!(kf::SqExtendedKalmanFilter, measurement_model::LinearMeasurementModel, u, y, p, t; R2)
-    correct!(kf::SqKalmanFilter, measurement_model::LinearMeasurementModel, u, y, p, t; R2)
+    correct!(kf::SqExtendedKalmanFilter, measurement_model::LinearMeasurementModel, u, y, p, t; R2, Ct, Dt)
+    correct!(kf::SqKalmanFilter, measurement_model::LinearMeasurementModel, u, y, p, t; R2, Ct, Dt)
 
 Correction step for filters on square-root form with a [`LinearMeasurementModel`](@ref). A cross-covariance `R12` is not supported.
 
@@ -238,19 +238,20 @@ correct!(kf::SqExtendedKalmanFilter, measurement_model::LinearMeasurementModel, 
 correct!(kf::SqKalmanFilter, measurement_model::LinearMeasurementModel, u, y, p = parameters(kf), t::Real = index(kf)*kf.Ts; kwargs...) =
     _sqrt_correct_linear!(kf, measurement_model, u, y, p, t; kwargs...)
 
-function _sqrt_correct_linear!(kf, measurement_model, u, y, p, t; R2 = get_mat(measurement_model.R2, kf.x, u, p, t))
-    measurement_model.R12 === nothing || throw(ArgumentError("A cross-covariance R12 is not supported by filters on square-root form."))
-    x = kf.x
-    C = get_mat(measurement_model.C, x, u, p, t)
-    D = get_mat(measurement_model.D, x, u, p, t)
-    e = y .- C*x
-    if !iszero(D)
-        e -= D*u
+function _sqrt_correct_linear!(kf, measurement_model, u, y, p, t;
+                               R2 = get_mat(measurement_model.R2, kf.x, u, p, t),
+                               Ct = get_mat(measurement_model.C, kf.x, u, p, t),
+                               Dt = get_mat(measurement_model.D, kf.x, u, p, t),
+                               R12 = measurement_model.R12)
+    R12 === nothing || throw(ArgumentError("A cross-covariance R12 is not supported by filters on square-root form."))
+    e = y .- Ct*kf.x
+    if !iszero(Dt)
+        e -= Dt*u
     end
     if !(R2 isa UpperTriangular)
         R2 = cholesky(R2).U
     end
-    _sqrt_correct!(kf, C, e, R2)
+    _sqrt_correct!(kf, Ct, e, R2)
 end
 
 """
