@@ -6,7 +6,7 @@ Cache for correction step arrays in MUKF to avoid allocations.
 
 # Fields:
 - `X_full`: Vector of full state vectors [xn; xl] per sigma point
-- `Cl_matrices`: Vector of Cl measurement matrices per sigma point
+- `Cl_matrices`: Vector of Cl measurement matrices per sigma point, not used when `shared_Cl = true`
 - `y_temp`: Temporary vector for in-place measurement function
 """
 struct MUKFCorrectCache{XF, CL, YT}
@@ -128,7 +128,7 @@ function assemble_state(f, xn, xl)
 end
 
 """
-    MUKF(; dynamics, nl_measurement_model::RBMeasurementModel, A, Cl, R1, d0, nxn, nu, ny, Ts=1.0, p=NullParameters(), weight_params=TrivialParams(), names=default_names(length(d0.μ), nu, ny, "MUKF"), shared_A = A isa Union{AbstractMatrix, AbstractArray{<:Any, 3}})
+    MUKF(; dynamics, nl_measurement_model::RBMeasurementModel, A, Cl, R1, d0, nxn, nu, ny, Ts=1.0, p=NullParameters(), weight_params=TrivialParams(), names=default_names(length(d0.μ), nu, ny, "MUKF"), shared_A = A isa Union{AbstractMatrix, AbstractArray{<:Any, 3}}, shared_Cl = Cl isa Union{AbstractMatrix, AbstractArray{<:Any, 3}})
 
 Marginalized Unscented Kalman Filter for mixed linear/nonlinear state-space models.
 
@@ -170,8 +170,9 @@ where ``x^n`` is the nonlinear substate and ``x^l`` is the linear substate. This
 * `n_inds`: Optional index vector for nonlinear state elements in full state vector (default: `1:nxn`). Allows arbitrary state ordering.
 * `l_inds`: Optional index vector for linear state elements in full state vector (default: `nxn+1:nx`). Must be provided together with `n_inds`.
 * `shared_A`: If `true`, `A` is the same for all sigma points, i.e., independent of ``x^n``. The prediction step then evaluates `A` and the matrix products that contain `A` once per time step instead of once per sigma point, which reduces the computational cost without changing the result. The default is `true` when `A` is a matrix or a three-dimensional array (time-varying matrix), and `false` when `A` is a function. Set `shared_A = true` when `A` is a function `A(xn, u, p, t)` that depends on `u`, `p` and `t` only. The function is then called with the mean of ``x^n`` as first argument, and the result is incorrect if the function depends on this argument. Must not be `true` when `dynamics` is a [`LinearizedDynamics`](@ref).
+* `shared_Cl`: The corresponding option for `Cl`. If `true`, `Cl` is independent of ``x^n``, and the measurement update evaluates `Cl` and the contribution of the conditional covariance of ``x^l`` to the innovation covariance once instead of once per sigma point. The default is `true` when `Cl` is a matrix or a three-dimensional array, and `false` when `Cl` is a function. Set `shared_Cl = true` when `Cl` is a function `Cl(xn, u, p, t)` that depends on `u`, `p` and `t` only. May be combined with [`LinearizedDynamics`](@ref).
 """
-mutable struct MUKF{IPD,IPM,DT,MMT,AT,CLT,R1T,D0T,XNT,XT,RT,TS,PARAMS,WP,NT,SPC,SPC2,PRED_C,CORR_C,NINDS,LINDS,LSM,SHA} <:
+mutable struct MUKF{IPD,IPM,DT,MMT,AT,CLT,R1T,D0T,XNT,XT,RT,TS,PARAMS,WP,NT,SPC,SPC2,PRED_C,CORR_C,NINDS,LINDS,LSM,SHA,SHC} <:
                AbstractKalmanFilter
 
     # Model functions and parameters
@@ -215,6 +216,7 @@ mutable struct MUKF{IPD,IPM,DT,MMT,AT,CLT,R1T,D0T,XNT,XT,RT,TS,PARAMS,WP,NT,SPC,
     weight_params::WP
     names::NT
     shared_A::SHA             # Val(true) if A is independent of xn, and thus equal for all sigma points, otherwise Val(false)
+    shared_Cl::SHC            # Val(true) if Cl is independent of xn, otherwise Val(false)
 end
 
 function MUKF{IPD,IPM}(;
@@ -234,6 +236,7 @@ function MUKF{IPD,IPM}(;
     n_inds = nothing,
     l_inds = nothing,
     shared_A::Bool = A isa Union{AbstractMatrix, AbstractArray{<:Any, 3}},
+    shared_Cl::Bool = Cl isa Union{AbstractMatrix, AbstractArray{<:Any, 3}},
 ) where {IPD,IPM}
 
     if dynamics isa LinearizedDynamics
@@ -378,6 +381,7 @@ function MUKF{IPD,IPM}(;
         typeof(l_inds),
         typeof(linear_state_mapping),
         Val{shared_A},
+        Val{shared_Cl},
     }(
         dynamics,
         nl_measurement_model,
@@ -403,6 +407,7 @@ function MUKF{IPD,IPM}(;
         weight_params,
         names,
         Val(shared_A),
+        Val(shared_Cl),
     )
 
 end
@@ -559,6 +564,19 @@ function uncoupled_dynamics(f::MUKF{true}, xn, u, p, t)
     xp
 end
 
+"""
+    uncoupled_measurement(f::MUKF, xn, u, p, t)
+
+Evaluate the part `g(xn, u, p, t)` of the measurement that does not depend on the linear substate. For an in-place measurement function, the returned array is a cache that is overwritten by the next call.
+"""
+uncoupled_measurement(f::MUKF{<:Any,false}, xn, u, p, t) = f.nl_measurement_model.measurement(xn, u, p, t)
+
+function uncoupled_measurement(f::MUKF{<:Any,true}, xn, u, p, t)
+    y = f.correct_cache.y_temp
+    f.nl_measurement_model.measurement(y, xn, u, p, t)
+    y
+end
+
 # --- MUT-based predict and correct functions ---
 
 function predict!(
@@ -640,7 +658,7 @@ function predict!(
 
     if f.shared_A isa Val{true}
         # The weighted average of A_i is A and Cov[A_i Γ^(1/2)] = 0
-        G = convert(eltype(G_matrices), A) # Same type as in the general case below
+        G = one(W.wm) .* convert(eltype(G_matrices), A) # Same type and precision as in the general case below
         P_analytic = G * Γ_curr * G'
     else
         # Compute weighted average of G matrices for analytic term
@@ -685,7 +703,6 @@ function correct!(
     ny = f.ny
 
     # Get measurement noise covariance
-    g = f.nl_measurement_model.measurement
     R2_mat = if R2 !== nothing
         get_mat(R2, f.x, u, p, t)
     else
@@ -716,50 +733,32 @@ function correct!(
     Y_meas = f.correct_sigma_point_cache.x1
     X_full = f.correct_cache.X_full
     Cl_matrices = f.correct_cache.Cl_matrices
-    y_temp = f.correct_cache.y_temp
 
-    if IPM
-        # In-place measurement
-        @inbounds for i in eachindex(sp, Y_meas, X_full, Cl_matrices)
+    if f.shared_Cl isa Val{true}
+        Cl = get_mat(f.Cl, sp[1], u, p, t) # Cl_i = Cl for all sigma points
+    end
+
+    @inbounds for i in eachindex(sp, Y_meas, X_full, Cl_matrices)
+        νB = μl .+ L * (sp[i] .- μn)
+
+        if f.shared_Cl isa Val{true}
+            Cl_i = Cl
+        else
             Cl_i = get_mat(f.Cl, sp[i], u, p, t)
-            νB = μl .+ L * (sp[i] .- μn)
-
-            g(y_temp, sp[i], u, p, t)
-            Y_meas[i] = y_temp .+ Cl_i * νB
-
-            # Store full state vector for cross-covariance
-            # Need to construct rather than mutate for SVectors
-            if X_full[i] isa StaticArray
-                x_temp = similar(X_full[i])
-                x_temp[f.n_inds] = sp[i]
-                x_temp[f.l_inds] = νB
-                X_full[i] = x_temp
-            else
-                X_full[i][f.n_inds] .= sp[i]
-                X_full[i][f.l_inds] .= νB
-            end
             Cl_matrices[i] = Cl_i
         end
-    else
-        # Out-of-place measurement
-        @inbounds for i in eachindex(sp)
-            Cl_i = get_mat(f.Cl, sp[i], u, p, t)
-            νB = μl .+ L * (sp[i] .- μn)
+        Y_meas[i] = uncoupled_measurement(f, sp[i], u, p, t) .+ Cl_i * νB
 
-            Y_meas[i] = g(sp[i], u, p, t) .+ Cl_i * νB
-
-            # Store full state vector for cross-covariance
-            # Need to construct rather than mutate for SVectors
-            if X_full[i] isa StaticArray
-                x_temp = similar(X_full[i])
-                x_temp[f.n_inds] = sp[i]
-                x_temp[f.l_inds] = νB
-                X_full[i] = x_temp
-            else
-                X_full[i][f.n_inds] .= sp[i]
-                X_full[i][f.l_inds] .= νB
-            end
-            Cl_matrices[i] = Cl_i
+        # Store full state vector for cross-covariance
+        # Need to construct rather than mutate for SVectors
+        if X_full[i] isa StaticArray
+            x_temp = similar(X_full[i])
+            x_temp[f.n_inds] = sp[i]
+            x_temp[f.l_inds] = νB
+            X_full[i] = x_temp
+        else
+            X_full[i][f.n_inds] .= sp[i]
+            X_full[i][f.l_inds] .= νB
         end
     end
 
@@ -778,19 +777,25 @@ function correct!(
         S = S .+ w .* (δy * δy')
     end
 
-    # Compute weighted average of Cl matrices for analytic term
-    Cl_avg = zero(Cl_matrices[1])
-    @inbounds for i in eachindex(Cl_matrices)
-        w = i == 1 ? W.wm : W.wmi
-        @bangbang Cl_avg .= Cl_avg .+ w .* Cl_matrices[i]
-    end
+    if f.shared_Cl isa Val{true}
+        # The weighted average of Cl_i is Cl and Cov[Cl_i Γ^(1/2)] = 0
+        Cl_avg = one(W.wm) .* convert(eltype(Cl_matrices), Cl) # Same type and precision as in the general case below
+        S = S .+ Cl_avg * Γ_curr * Cl_avg' .+ R2_mat
+    else
+        # Compute weighted average of Cl matrices for analytic term
+        Cl_avg = zero(Cl_matrices[1])
+        @inbounds for i in eachindex(Cl_matrices)
+            w = i == 1 ? W.wm : W.wmi
+            @bangbang Cl_avg .= Cl_avg .+ w .* Cl_matrices[i]
+        end
 
-    # Add analytic MUT term E[Cl Γ Cl'] = C̄l Γ C̄l' + Cov[Cl Γ^(1/2)] to innovation covariance
-    S = S .+ Cl_avg * Γ_curr * Cl_avg' .+ R2_mat
-    @inbounds for i in eachindex(Cl_matrices)
-        w = i == 1 ? W.wc : W.wci
-        δCl = Cl_matrices[i] .- Cl_avg
-        S = S .+ w .* (δCl * Γ_curr * δCl')
+        # Add analytic MUT term E[Cl Γ Cl'] = C̄l Γ C̄l' + Cov[Cl Γ^(1/2)] to innovation covariance
+        S = S .+ Cl_avg * Γ_curr * Cl_avg' .+ R2_mat
+        @inbounds for i in eachindex(Cl_matrices)
+            w = i == 1 ? W.wc : W.wci
+            δCl = Cl_matrices[i] .- Cl_avg
+            S = S .+ w .* (δCl * Γ_curr * δCl')
+        end
     end
     S = symmetrize(S)
 
