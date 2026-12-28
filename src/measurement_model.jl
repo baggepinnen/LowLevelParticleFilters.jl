@@ -401,7 +401,7 @@ measurement(model::LinearMeasurementModel) = model
 
 ## IEKF measurement model ======================================================
 
-struct IEKFMeasurementModel{IPM,MT,RT,CJ,R12T,ST,ET,CAT} <: AbstractMeasurementModel
+struct IEKFMeasurementModel{IPM,MT,RT,CJ,R12T,CAT,ST<:Real,ET<:Real} <: AbstractMeasurementModel
     measurement::MT
     R2::RT
     ny::Int
@@ -449,9 +449,9 @@ IEKFMeasurementModel{IPM}(
     typeof(R2),
     typeof(Cjac),
     typeof(R12),
+    typeof(cache),
     typeof(step),
     typeof(epsilon),
-    typeof(cache),
 }(
     measurement,
     R2,
@@ -503,9 +503,9 @@ function IEKFMeasurementModel{T,IPM}(
         typeof(R2),
         typeof(Cjac),
         typeof(R12),
+        typeof(nothing),
         typeof(step),
         typeof(epsilon),
-        typeof(nothing),
     }(
         measurement,
         R2,

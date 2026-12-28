@@ -475,7 +475,7 @@ The prediction step for an [`UnscentedKalmanFilter`](@ref) allows the user to ov
 - `u`: The input
 - `p`: The parameters
 - `t`: The current time
-- `R1`: The dynamics noise covariance matrix, or a function that returns the covariance matrix.
+- `R1`: The dynamics noise covariance matrix.
 - `reject`: A function that takes a sigma point and returns `true` if it should be rejected.
 - `mean`: The function that computes the mean of the state sigma points.
 - `cov`: The function that computes the covariance of the state sigma points.
