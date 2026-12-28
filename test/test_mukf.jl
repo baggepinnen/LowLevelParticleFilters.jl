@@ -539,16 +539,21 @@ end
     @test predict_allocations(mukf_d, u_d[1]) == 0
 end
 
-@testset "Assembly of the full state from the substates" begin
-    n_inds, l_inds, x = [2, 4], [5, 1, 3], collect(1.0:5.0)
-    for (vec, mat) in ((Vector, Matrix), (SVector{5}, SMatrix{5,5}))
-        d0 = LowLevelParticleFilters.SimpleMvNormal(vec(x), mat(1.0I(5)))
-        mm = RBMeasurementModel((xn, u, p, t) -> xn[1:1], [1.0;;], 1)
-        f = MUKF(; dynamics = (xn, u, p, t) -> vec(zeros(5)), nl_measurement_model = mm, A = zeros(5, 3), Cl = zeros(1, 3), R1 = mat(1.0I(5)), d0, nxn = 2, nu = 0, ny = 1, n_inds, l_inds)
-        xf = LowLevelParticleFilters.assemble_state(f, f.xn, f.xl)
-        @test xf == x
-        @test typeof(xf) == typeof(f.x)
+@testset "Assembly of the full state from the substates, $(nameof(vec)) mean and $(nameof(mat)) covariance" for vec in (Vector, SVector{5}), mat in (Matrix, SMatrix{5,5})
+    n_inds, l_inds, x = [2, 4], [5, 1, 3], collect(1.0:5.0) # The permutation is not its own inverse
+    d0 = LowLevelParticleFilters.SimpleMvNormal(vec(x), mat(1.0I(5)))
+    statetype = Ref{Any}()
+    function dyn(x, u, p, t)
+        eltype(x) === Float64 && (statetype[] = typeof(x))
+        x
     end
+    mm = RBMeasurementModel((xn, u, p, t) -> xn[SA[1]], SA[1.0;;], 1)
+    f = MUKF(; dynamics = LinearizedDynamics(dyn), nl_measurement_model = mm, Cl = zeros(SMatrix{1,3}), R1 = mat(1.0I(5)), d0, nxn = 2, nu = 0, ny = 1, n_inds, l_inds)
+    perm = LowLevelParticleFilters.state_permutation(f.n_inds, f.l_inds)
+    @test LowLevelParticleFilters.assemble_state(f, f.x, perm, f.xn, f.xl) == x
+    predict!(f, SA[0.0])
+    @test f.x ≈ x
+    @test statetype[] == typeof(f.x) # The dynamics receives the type of the state of the filter
 end
 
 @testset "MUKF with a large linear substate" begin

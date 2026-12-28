@@ -116,17 +116,31 @@ function linearize_dynamics(ld::LinearizedDynamics, x, xl, Ml, u, p, t)
 end
 
 """
-    assemble_state(f::MUKF, xn, xl)
+    state_permutation(n_inds, l_inds)
 
-Assemble the full state from the nonlinear substate `xn` and the linear substate `xl`, according to the indices `f.n_inds` and `f.l_inds`.
+Index vector `perm` such that `[xn; xl][perm]` is the full state. Returns `nothing` if the index vectors are not static arrays.
 """
-assemble_state(f, xn, xl) = _assemble_state(f, f.state_permutation, xn, xl)
+function state_permutation(n_inds::SVector, l_inds::SVector)
+    inds = [n_inds; l_inds]
+    SVector(ntuple(Val(length(inds))) do i
+        k = 0
+        for j in eachindex(inds)
+            k = ifelse(inds[j] == i, j, k)
+        end
+        k
+    end)
+end
+state_permutation(n_inds, l_inds) = nothing
 
-# Static arrays are assembled without a mutable temporary, which is allocated on the heap when bounds checks are enabled
-_assemble_state(f, state_permutation::SVector, xn::SVector, xl::SVector) = [xn; xl][state_permutation]
+"""
+    assemble_state(f::MUKF, prototype, perm, xn, xl)
 
-function _assemble_state(f, state_permutation, xn, xl)
-    x = similar(f.x, promote_type(eltype(xn), eltype(xl)))
+Assemble the full state from the nonlinear substate `xn` and the linear substate `xl`, according to the indices `f.n_inds` and `f.l_inds`. The array type of the result is that of `prototype`, and `perm` is the result of [`state_permutation`](@ref).
+"""
+assemble_state(f, ::SVector, perm::SVector, xn::SVector, xl::SVector) = [xn; xl][perm] # A mutable temporary would be allocated on the heap when bounds checks are enabled
+
+function assemble_state(f, prototype, perm, xn, xl)
+    x = similar(prototype, promote_type(eltype(xn), eltype(xl)))
     x[f.n_inds] = xn
     x[f.l_inds] = xl
     x isa MVector ? SVector(x) : x
@@ -177,7 +191,7 @@ where ``x^n`` is the nonlinear substate and ``x^l`` is the linear substate. This
 * `shared_A`: If `true`, `A` is the same for all sigma points, i.e., independent of ``x^n``. The prediction step then evaluates `A` and the matrix products that contain `A` once per time step instead of once per sigma point, which reduces the computational cost without changing the result. The default is `true` when `A` is a matrix or a three-dimensional array (time-varying matrix), and `false` when `A` is a function. Set `shared_A = true` when `A` is a function `A(xn, u, p, t)` that depends on `u`, `p` and `t` only. The function is then called with the mean of ``x^n`` as first argument, and the result is incorrect if the function depends on this argument. Must not be `true` when `dynamics` is a [`LinearizedDynamics`](@ref).
 * `shared_Cl`: The corresponding option for `Cl`. If `true`, `Cl` is independent of ``x^n``, and the measurement update evaluates `Cl` and the contribution of the conditional covariance of ``x^l`` to the innovation covariance once instead of once per sigma point. The default is `true` when `Cl` is a matrix or a three-dimensional array, and `false` when `Cl` is a function. Set `shared_Cl = true` when `Cl` is a function `Cl(xn, u, p, t)` that depends on `u`, `p` and `t` only. May be combined with [`LinearizedDynamics`](@ref).
 """
-mutable struct MUKF{IPD,IPM,DT,MMT,AT,CLT,R1T,D0T,XNT,XT,RT,TS,PARAMS,WP,NT,SPC,SPC2,PRED_C,CORR_C,NINDS,LINDS,LSM,SHA,SHC,SPERM} <:
+mutable struct MUKF{IPD,IPM,DT,MMT,AT,CLT,R1T,D0T,XNT,XT,RT,TS,PARAMS,WP,NT,SPC,SPC2,PRED_C,CORR_C,NINDS,LINDS,LSM,SHA,SHC} <:
                AbstractKalmanFilter
 
     # Model functions and parameters
@@ -210,7 +224,6 @@ mutable struct MUKF{IPD,IPM,DT,MMT,AT,CLT,R1T,D0T,XNT,XT,RT,TS,PARAMS,WP,NT,SPC,
     # Precomputed matrices for efficiency
 
     linear_state_mapping::LSM # Matrix M (nx × nxl) such that M*term places term rows at l_inds positions
-    state_permutation::SPERM  # Index vector such that [xn; xl][state_permutation] is the full state
 
     # Metadata
 
@@ -347,11 +360,6 @@ function MUKF{IPD,IPM}(;
         linear_state_mapping = SMatrix{nx, nxl, T}(linear_state_mapping)
     end
 
-    state_permutation = invperm([collect(n_inds); collect(l_inds)])
-    if R0 isa StaticArray
-        state_permutation = SVector{nx}(state_permutation)
-    end
-
     # Create predict cache for dynamics transformation
     x_full_proto = x_proto  # nx-dimensional (same as x_proto)
     G_proto = if dynamics isa LinearizedDynamics
@@ -393,7 +401,6 @@ function MUKF{IPD,IPM}(;
         typeof(linear_state_mapping),
         Val{shared_A},
         Val{shared_Cl},
-        typeof(state_permutation),
     }(
         dynamics,
         nl_measurement_model,
@@ -411,7 +418,6 @@ function MUKF{IPD,IPM}(;
         n_inds,
         l_inds,
         linear_state_mapping,
-        state_permutation,
         0,
         Ts,
         nu,
@@ -445,7 +451,7 @@ function Base.show(io::IO, mukf::MUKF{IPD,IPM}) where {IPD,IPM}
     println(io, "  weight_params: $(typeof(mukf.weight_params))")
     for field in fieldnames(typeof(mukf))
         field in (:ny, :nu, :Ts, :t, :nxn, :nxl, :weight_params) && continue
-        if field in (:nl_measurement_model, :sigma_point_cache, :correct_sigma_point_cache, :predict_cache, :correct_cache, :A, :Cl, :xn_sigma_points, :x, :R, :n_inds, :l_inds, :linear_state_mapping, :state_permutation)
+        if field in (:nl_measurement_model, :sigma_point_cache, :correct_sigma_point_cache, :predict_cache, :correct_cache, :A, :Cl, :xn_sigma_points, :x, :R, :n_inds, :l_inds, :linear_state_mapping)
             println(io, "  $field: $(fieldtype(typeof(mukf), field))")
         else
             println(io, "  $field: $(repr(getfield(mukf, field), context=:compact => true))")
@@ -637,9 +643,10 @@ function predict!(
     elseif f.dynamics isa LinearizedDynamics
         # Linearize the full-state dynamics with respect to xl around the conditional mean νB,
         # such that Yi = d_i + A_i*νB equals the dynamics evaluated at [sp[i]; νB]
+        perm = state_permutation(f.n_inds, f.l_inds)
         for i in eachindex(Y, sp, G_matrices)
             νB = μl .+ L * (sp[i] .- μn)
-            x_i = assemble_state(f, sp[i], νB)
+            x_i = assemble_state(f, f.x, perm, sp[i], νB)
             Y[i], G_matrices[i] = linearize_dynamics(f.dynamics, x_i, νB, f.linear_state_mapping, u, p, t)
         end
     else
@@ -751,6 +758,7 @@ function correct!(
         Cl = get_mat(f.Cl, sp[1], u, p, t) # Cl_i = Cl for all sigma points
     end
 
+    perm = state_permutation(f.n_inds, f.l_inds)
     @inbounds for i in eachindex(sp, Y_meas, X_full, Cl_matrices)
         νB = μl .+ L * (sp[i] .- μn)
 
@@ -765,7 +773,7 @@ function correct!(
         # Store full state vector for cross-covariance
         # Need to construct rather than mutate for SVectors
         if X_full[i] isa StaticArray
-            X_full[i] = assemble_state(f, sp[i], νB)
+            X_full[i] = assemble_state(f, X_full[i], perm, sp[i], νB)
         else
             X_full[i][f.n_inds] .= sp[i]
             X_full[i][f.l_inds] .= νB
