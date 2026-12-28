@@ -29,11 +29,13 @@ The discretization method determines whether the number of directions is preserv
 | `SeeToDee.ForwardEuler`, one step per sample | 1 | ``V`` |
 | `SeeToDee.ExponentialEuler` | 1 | ``V`` |
 | `SeeToDee.StrangSplitting` | 2 | ``\exp(A T_s/2)^T V``, the same number as in ``V`` |
-| `SeeToDee.Rk4` and other methods with several stages or steps | | More directions than in ``V``, in general |
+| `SeeToDee.Rk4` and other methods with several stages or steps | 4 for `Rk4` | More directions than in ``V``, in general. For small ``T_s``, approximated by [`nonlinear_directions`](@ref) |
 
 `ExponentialEuler` and `StrangSplitting` integrate the linear part exactly if the matrices and the function ``c`` are constant during the sample interval, and can be passed directly to the filter, which obtains the directions and the matrices of the discrete-time dynamics from the integrator.
 
-Other methods can be used with approximate directions: pass the integrator together with the matrix `V` of the continuous-time dynamics. The part of the uncertainty that is not represented by the sigma points is then propagated using the Jacobian of the discrete-time dynamics, as in an [`ExtendedKalmanFilter`](@ref). This is preferable if the error of the integrators above is significant for the chosen sample interval, e.g., for weakly damped systems with stiff nonlinear springs.
+Other methods can be used with approximate directions: pass the integrator together with the matrix `nonlinear_directions(A, V, Ts)`, computed by [`nonlinear_directions`](@ref). The default is ``\exp(A T_s/2)^T V``, which has the same number of columns as ``V``. The matrix ``V`` of the continuous-time dynamics is a less accurate choice, since it does not take into account how the state changes during the sample interval. The keyword argument `order` adds further directions, and [`estimate_nonlinear_directions`](@ref) quantifies the significance of each direction, e.g., to verify that the approximation is sufficient for a given sample interval.
+
+The part of the uncertainty that is not represented by the sigma points is propagated using the Jacobian of the discrete-time dynamics, as in an [`ExtendedKalmanFilter`](@ref). Such methods are preferable if the error of `ExponentialEuler` and `StrangSplitting` is significant for the chosen sample interval, e.g., for weakly damped systems with stiff nonlinear springs.
 
 The example below compares the methods for two masses connected by a nonlinear spring, where one of the masses is subject to friction. The state dimension is 4, and the nonlinear functions depend on the relative position and one velocity.
 ```@example directional_discretization
@@ -61,7 +63,7 @@ filters = (
     Directional_Strang       = DirectionalMUKF(; dynamics = SeeToDee.StrangSplitting(φ, A, B, V, Ts; c), common...),
     Directional_ExpEuler     = DirectionalMUKF(; dynamics = SeeToDee.ExponentialEuler(φ, A, B, V, Ts; c), common...),
     Directional_ForwardEuler = DirectionalMUKF(; dynamics = SeeToDee.ForwardEuler(dynamics, Ts), V, Ts, common...),
-    Directional_Rk4          = DirectionalMUKF(; dynamics = rk4, V, Ts, common...),
+    Directional_Rk4          = DirectionalMUKF(; dynamics = rk4, V = nonlinear_directions(A, V, Ts), Ts, common...),
 )
 
 # Data from a simulation with a small step size
@@ -73,6 +75,13 @@ map(filters) do kf
     sol = forward_trajectory(kf, u, y)
     (rmse = sqrt(mean(sum(abs2, a - b) for (a, b) in zip(sol.xt, x))), loglik = sol.ll)
 end
+```
+
+The significance of the directions is estimated from the solution of one of the filters. The value `neglected[r]` is the part of the nonlinearity that is not represented by the `r` most significant directions, for the dynamics discretized by `Rk4`.
+```@example directional_discretization
+sol = forward_trajectory(filters.EKF_Rk4, u, y)
+(; λ, neglected) = estimate_nonlinear_directions(sol)
+(; λ, neglected)
 ```
 
 ## Linear systems

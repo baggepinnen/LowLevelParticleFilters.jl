@@ -7,6 +7,7 @@ export IMM, interact!, combine!
 export RBPF, RBParticle, RBMeasurementModel
 export MUKF, LinearizedDynamics
 export DirectionalMUKF, PartiallyLinearDynamics, BatchedFunction
+export nonlinear_directions, estimate_nonlinear_directions
 export ReactantParticleFilter, randn_noise
 export UIKalmanFilter, FilterPosDefException
 export LinearMeasurementModel, EKFMeasurementModel, IEKFMeasurementModel, UKFMeasurementModel, CompositeMeasurementModel, QuantizedMeasurementModel, DirectionalMeasurementModel
@@ -178,6 +179,7 @@ include("imm_smoothing.jl")
 include("rbpf.jl")
 include("mukf.jl")
 include("directional_mukf.jl")
+include("nonlinear_directions.jl")
 include("quantized_measurement_model.jl")
 include("uikf.jl")
 include("enkf.jl")
