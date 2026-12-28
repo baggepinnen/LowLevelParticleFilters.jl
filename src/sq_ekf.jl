@@ -136,7 +136,7 @@ function Base.getproperty(sekf::SEKF, s::Symbol) where SEKF <: SqExtendedKalmanF
 end
 
 function Base.setproperty!(sekf::SqExtendedKalmanFilter, s::Symbol, val)
-    s ∈ fieldnames(typeof(sekf)) && return setproperty!(sekf, s, val)
+    s ∈ fieldnames(typeof(sekf)) && return setfield!(sekf, s, val)
     setproperty!(getfield(sekf, :kf), s, val) # Forward to inner filter
 end
 

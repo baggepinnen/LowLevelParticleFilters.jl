@@ -126,7 +126,7 @@ function Base.getproperty(ekf::EKF, s::Symbol) where EKF <: AbstractExtendedKalm
 end
 
 function Base.setproperty!(ekf::ExtendedKalmanFilter, s::Symbol, val)
-    s ∈ fieldnames(typeof(ekf)) && return setproperty!(ekf, s, val)
+    s ∈ fieldnames(typeof(ekf)) && return setfield!(ekf, s, val)
     setproperty!(getfield(ekf, :kf), s, val) # Forward to inner filter
 end
 

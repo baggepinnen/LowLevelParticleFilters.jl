@@ -513,3 +513,26 @@ end
         @test_throws "R12" correct!(sqkf, mm12, u[1], y[1], nothing, 1.0)
     end
 end
+
+@testset "setproperty!" begin
+    f(x,u,p,t) = 0.9x
+    g(x,u,p,t) = x
+    R = [1.0;;]
+    for Filter in (LLPF.ExtendedKalmanFilter, LLPF.SqExtendedKalmanFilter)
+        filter = Filter(f, g, R, R; nu = 0, ny = 1)
+
+        # The filter is immutable, assignment of its own fields must result in an informative error
+        for s in fieldnames(typeof(filter))
+            @test_throws "immutable struct" setproperty!(filter, s, getfield(filter, s))
+        end
+
+        # Properties of the inner filter are assignable
+        x, Rnew, t = [3.0], 2*filter.R, 4
+        filter.x = x
+        filter.R = Rnew
+        filter.t = t
+        @test filter.x == filter.kf.x == x
+        @test filter.R == filter.kf.R == Rnew
+        @test filter.t == filter.kf.t == t
+    end
+end
