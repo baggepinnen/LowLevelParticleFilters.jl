@@ -136,19 +136,31 @@ end
 For the square-root Kalman filter, a custom provided `R2` must be the upper triangular Cholesky factor of the covariance matrix of the measurement noise.
 """
 function correct!(kf::SqKalmanFilter, u, y, p=parameters(kf), t::Real = index(kf)*kf.Ts; R2 = get_mat(kf.R2, kf.x, u, p, t))
-    (; C,D,x,R) = kf
+    (; C,D,x) = kf
     Ct = get_mat(C, x, u, p, t)
     Dt = get_mat(D, x, u, p, t)
     e   = y .- Ct*x
     if !iszero(D)
         e -= Dt*u
     end
-    S0 = qr([R*Ct';R2]).R
+    _sqrt_correct!(kf, Ct, e, R2)
+end
+
+"""
+    _sqrt_correct!(kf, C, e, R2)
+
+Measurement update of a filter on square-root form, for the output matrix `C`, the prediction error `e` and the upper triangular Cholesky factor `R2` of the covariance matrix of the measurement noise.
+"""
+function _sqrt_correct!(kf, C, e, R2)
+    R = kf.R
+    # Innovation covariance Cholesky factor
+    S0 = qr([R*C'; R2]).R
     S = UpperTriangular(S0)
-    S0 = signdet!(S0, S)
-    K   = ((R'*(R*Ct'))/S)/(S')
+    S0 = signdet!(S0, S)  # Ensure positive diagonal
+    K = ((R'*(R*C'))/S)/(S')
     kf.x += K*e
-    M = [R*(I - K*Ct)';R2*K']
+    # Square-root covariance update using QR decomposition
+    M = [R*(I - K*C)'; R2*K']
     if R.data isa SMatrix
         kf.R = UpperTriangular(qr(M).R)
     else

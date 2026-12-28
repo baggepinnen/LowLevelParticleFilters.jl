@@ -221,31 +221,36 @@ function correct!(kf::SqExtendedKalmanFilter, measurement_model::EKFMeasurementM
         R2 = cholesky(R2).U
     end
 
-    # Innovation covariance Cholesky factor
-    S0 = qr([R*C'; R2]).R
-    S = UpperTriangular(S0)
-    S0 = signdet!(S0, S)  # Ensure positive diagonal
+    _sqrt_correct!(kf, C, e, R2)
+end
 
-    # Kalman gain
-    K = ((R'*(R*C'))/S)/(S')
+"""
+    correct!(kf::SqExtendedKalmanFilter, measurement_model::LinearMeasurementModel, u, y, p, t; R2)
+    correct!(kf::SqKalmanFilter, measurement_model::LinearMeasurementModel, u, y, p, t; R2)
 
-    # State update
-    kf.x += K*e
+Correction step for filters on square-root form with a [`LinearMeasurementModel`](@ref). A cross-covariance `R12` is not supported.
 
-    # Square-root covariance update using QR decomposition
-    M = [R*(I - K*C)'; R2*K']
-    if R.data isa SMatrix
-        kf.R = UpperTriangular(qr(M).R)
-    else
-        kf.R = UpperTriangular(qr!(M).R)
+If `R2` is of type `UpperTriangular`, it is interpreted as the Cholesky factor of the covariance matrix of the measurement noise, and otherwise as the covariance matrix.
+"""
+correct!(kf::SqExtendedKalmanFilter, measurement_model::LinearMeasurementModel, u, y, p = parameters(kf), t::Real = index(kf)*kf.Ts; kwargs...) =
+    _sqrt_correct_linear!(kf, measurement_model, u, y, p, t; kwargs...)
+# A method for the union of the two types is ambiguous with correct!(kf::SqKalmanFilter, u, y, p)
+correct!(kf::SqKalmanFilter, measurement_model::LinearMeasurementModel, u, y, p = parameters(kf), t::Real = index(kf)*kf.Ts; kwargs...) =
+    _sqrt_correct_linear!(kf, measurement_model, u, y, p, t; kwargs...)
+
+function _sqrt_correct_linear!(kf, measurement_model, u, y, p, t; R2 = get_mat(measurement_model.R2, kf.x, u, p, t))
+    measurement_model.R12 === nothing || throw(ArgumentError("A cross-covariance R12 is not supported by filters on square-root form."))
+    x = kf.x
+    C = get_mat(measurement_model.C, x, u, p, t)
+    D = get_mat(measurement_model.D, x, u, p, t)
+    e = y .- C*x
+    if !iszero(D)
+        e -= D*u
     end
-
-    # Compute log-likelihood
-    SS = S'S
-    Sᵪ = Cholesky(S0, 'U', 0)
-    ll = extended_logpdf(SimpleMvNormal(PDMat(SS, Sᵪ)), e)
-
-    (; ll, e, SS, Sᵪ, K)
+    if !(R2 isa UpperTriangular)
+        R2 = cholesky(R2).U
+    end
+    _sqrt_correct!(kf, C, e, R2)
 end
 
 """
