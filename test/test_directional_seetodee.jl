@@ -36,7 +36,7 @@ same(a, b) = isapprox(a.ll, b.ll) && all(splat(isapprox), zip(a.x, b.x)) && all(
     # Parameters provided at call time
     k2, k2ref = DirectionalMUKF(; dynamics = fun, R1, p = 10.0, args...), DirectionalMUKF(; dynamics = fun, R1, p = 2.0, args...)
     @test same(forward_trajectory(k2, u, y, 2.0), forward_trajectory(k2ref, u, y))
-    ll(p) = loglik(DirectionalMUKF(; dynamics = method(φ, p*A, B, V, Ts; c), R1, args..., d0 = SimpleMvNormal(d0.μ*one(p), d0.Σ*one(p))), u, y)
+    ll(p) = loglik(DirectionalMUKF(; dynamics = method(φ, A, p*B, V, Ts; c), R1, args..., d0 = SimpleMvNormal(d0.μ*one(p), d0.Σ*one(p))), u, y)
     @test ForwardDiff.derivative(ll, 1.0) ≈ (ll(1 + 1e-5) - ll(1 - 1e-5))/2e-5 rtol = 1e-5
 
     # Noise input
