@@ -581,3 +581,103 @@ end
         @test covariance(mukf) ≈ SA[1.0 1.0; 1.0 2.0] atol = 1e-6
     end
 end
+
+@testset "MUKF with A independent of xn" begin
+    # The products with A are evaluated once per time step when A does not depend on xn, the result must be equal
+    # to that obtained when the products are evaluated for each sigma point
+    nxn_sh, nxl_sh, ny_sh, nu_sh = 2, 3, 2, 1
+    nx_sh = nxn_sh + nxl_sh
+    rng = Random.Xoshiro(1)
+    A0 = 0.3 .* randn(rng, nx_sh, nxl_sh)
+    B0 = randn(rng, nx_sh, nxl_sh)
+    Cl0 = randn(rng, ny_sh, nxl_sh)
+    Σ0 = let M = randn(rng, nx_sh, nx_sh); M * M' + I end # The conditional mean of xl depends on xn
+    T_sh = 30
+    u_sh = [SVector{nu_sh}(randn(rng, nu_sh)) for _ in 1:T_sh]
+    y_sh = [SVector{ny_sh}(randn(rng, ny_sh)) for _ in 1:T_sh]
+
+    d_sh(xn, u, p, t) = SA[sin(xn[1]) + u[1], cos(xn[2]), xn[1] * xn[2], u[1], 0.1 * xn[1]^2]
+    d_dyn(xn, u, p, t) = Vector(d_sh(xn, u, p, t))
+    d_ip(xp, xn, u, p, t) = (xp .= d_sh(xn, u, p, t))
+    g_sh(xn, u, p, t) = SA[xn[1]^2, xn[2]]
+    g_dyn(xn, u, p, t) = Vector(g_sh(xn, u, p, t))
+
+    function compare_shared(F, dynamics, g, A, arr; kwargs...)
+        common = (; dynamics, nl_measurement_model = RBMeasurementModel(g, arr(0.1I(ny_sh)), ny_sh), A, Cl = arr(Cl0),
+            R1 = arr(0.01I(nx_sh)), d0 = LowLevelParticleFilters.SimpleMvNormal(arr(ones(nx_sh)), arr(Σ0)),
+            nxn = nxn_sh, nu = nu_sh, ny = ny_sh, p = 0.2, kwargs...)
+        reference = F(; common..., shared_A = false)
+        shared = F(; common..., shared_A = true)
+        sol_ref = forward_trajectory(reference, u_sh, y_sh)
+        sol_shared = forward_trajectory(shared, u_sh, y_sh)
+        @test sol_shared.ll ≈ sol_ref.ll rtol=1e-9
+        @test sol_shared.x ≈ sol_ref.x rtol=1e-9
+        @test sol_shared.xt ≈ sol_ref.xt rtol=1e-9
+        @test sol_shared.R ≈ sol_ref.R rtol=1e-9
+        @test sol_shared.Rt ≈ sol_ref.Rt rtol=1e-9
+        @test typeof(shared.x) == typeof(reference.x)
+        @test typeof(shared.R) == typeof(reference.R)
+        shared
+    end
+
+    static(x::AbstractVector) = SVector{length(x)}(x)
+    static(x::AbstractMatrix) = SMatrix{size(x)...}(x)
+    As, Bs = static(A0), static(B0)
+    Afun(xn, u, p, t) = As + p * (u[1] + 0.01t) * Bs
+    Afun_dyn(xn, u, p, t) = Matrix(Afun(xn, u, p, t))
+    A3 = cat((A0 .+ 0.01k .* B0 for k in 1:T_sh)...; dims = 3)
+
+    function predict_allocations(f, u)
+        predict!(f, u)
+        @allocated predict!(f, u)
+    end
+
+    @testset "$(nameof(typeof(weight_params)))" for weight_params in (TrivialParams(), MerweParams(α = 1.0, β = 2.0), WikiParams(α = 1.0, β = 0.0, κ = 3.0))
+        for A in (As, Afun)
+            shared = compare_shared(MUKF, d_sh, g_sh, A, static; weight_params)
+            @test shared.x isa SVector
+            @test shared.R isa SMatrix
+            @test predict_allocations(shared, u_sh[1]) == 0
+        end
+        # Custom state ordering
+        compare_shared(MUKF, d_sh, g_sh, As, static; weight_params, n_inds = [2, 4], l_inds = [5, 1, 3])
+    end
+
+    @testset "Dynamic arrays" begin
+        for A in (A0, Afun_dyn, A3)
+            compare_shared(MUKF, d_dyn, g_dyn, A, Array)
+            compare_shared(MUKF{true,false}, d_ip, g_dyn, A, Array)
+        end
+    end
+
+    # A of a type that differs from the types of the state and the covariance
+    @test compare_shared(MUKF, d_sh, g_sh, A0, static).x isa SVector
+
+    # Default value of shared_A, and number of evaluations of A
+    kwargs = (; dynamics = d_sh, nl_measurement_model = RBMeasurementModel(g_sh, static(0.1I(ny_sh)), ny_sh), Cl = static(Cl0),
+        R1 = static(0.01I(nx_sh)), d0 = LowLevelParticleFilters.SimpleMvNormal(static(ones(nx_sh)), static(Σ0)),
+        nxn = nxn_sh, nu = nu_sh, ny = ny_sh, p = 0.2)
+    @test MUKF(; kwargs..., A = As).shared_A === Val(true)
+    @test MUKF(; kwargs..., A = A3).shared_A === Val(true)
+    @test MUKF(; kwargs..., A = Afun).shared_A === Val(false)
+    counter = Ref(0)
+    Acount(xn, u, p, t) = (counter[] += 1; Afun(xn, u, p, t))
+    for (shared_A, evaluations) in ((true, 1), (false, 2nxn_sh + 1))
+        f = MUKF(; kwargs..., A = Acount, shared_A)
+        counter[] = 0
+        predict!(f, u_sh[1])
+        @test counter[] == evaluations
+    end
+
+    # The mean is computed with the element type of the value returned by A, also if the state is of lower precision
+    d0_32 = LowLevelParticleFilters.SimpleMvNormal(SA[0f0, 1f8], SMatrix{2,2}(1f0I))
+    for shared_A in (true, false)
+        f = MUKF(; dynamics = (xn, u, p, t) -> SA[-1e8, 0.0], nl_measurement_model = RBMeasurementModel((xn, u, p, t) -> SA[xn[1]], SA[1f0;;], 1),
+            A = (xn, u, p, t) -> SA[u[1]; 0u[1];;], Cl = SA[0f0;;], R1 = SMatrix{2,2}(1f0I), d0 = d0_32, nxn = 1, nu = 1, ny = 1, shared_A)
+        predict!(f, SA[1.00000001])
+        @test f.x[1] ≈ 1 rtol=1e-5
+    end
+
+    f_full(x, u, p, t) = d_sh(x[SA[1, 2]], u, p, t) + As * x[SA[3, 4, 5]]
+    @test_throws ArgumentError MUKF(; kwargs..., dynamics = LinearizedDynamics(f_full), shared_A = true)
+end
