@@ -138,8 +138,9 @@ Base.@propagate_inbounds function measurement_equation!(pf::ParticleFilter, u, y
     # else
         if g isa BatchedFunction
             Y = _call_batch(g, _point_matrix(x), u, p, t)
+            _check_rows(Y, length(y))
             for i = 1:num_particles(pf)
-                w[i] += extended_logpdf(d, y - _column(typeof(y), Y, i))
+                w[i] += extended_logpdf(d, y - _column_like(y, Y, i))
             end
             return w
         end
@@ -158,8 +159,7 @@ Base.@propagate_inbounds function propagate_particles!(pf::ParticleFilter,u,j::V
     D = length(VecT)
     noise = zeros(D)
     if f isa BatchedFunction
-        _evaluate_batch!(x, f, _point_matrix(xp[j]), u, p, t)
-        d === nothing || add_noise!(pf, d)
+        _propagate_batch!(pf, _point_matrix(xp[j]), u, p, t, d)
     elseif d === nothing
         for i = eachindex(x)
             x[i] =  f(xp[j[i]], u, p, t)

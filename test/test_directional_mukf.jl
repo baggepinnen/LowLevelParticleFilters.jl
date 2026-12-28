@@ -523,6 +523,51 @@ end
     @test_throws DimensionMismatch predict!(ukf(BatchedFunction((X, u, p, t) -> X[SA[1, 2], :]), g), u[1])
 end
 
+@testset "BatchedFunction: numeric types and dimensions" begin
+    # The predictions are not converted to the numeric type of the measurement
+    id = BatchedFunction((X, u, p, t) -> copy(X))
+    pf1(g, dg, x0) = ParticleFilter(10, id, g, SimpleMvNormal(SA[1e-6;;]), dg, SimpleMvNormal(SA[x0], SA[1e-20;;]); rng = Xoshiro(1))
+    e1 = SimpleMvNormal(SA[1.0;;])
+    single(x, u, p, t) = x
+    for y in (SA[Float32(2^24)], SA[2^24])
+        lls = [(pf = pf1(g, e1, 2.0^24 + 1); correct!(pf, [], y)[1]) for g in (single, id)]
+        @test lls[1] ≈ lls[2] ≈ -log(2π)/2 - 0.5
+    end
+    @test_throws DimensionMismatch correct!(pf1(BatchedFunction((X, u, p, t) -> [X; X]), e1, 0.0), [], SA[0.0])
+    scalar(g) = (pf = pf1(g, Distributions.Normal(), 1.0); correct!(pf, [], 0.5)[1])
+    @test scalar(BatchedFunction((X, u, p, t) -> 2X)) ≈ scalar((x, u, p, t) -> 2x[1])
+    # The noise is added before the conversion to the numeric type of the particles
+    fr(x, u, p, t) = SVector{1,Float64}(x) .+ 1
+    propagated(f) = (pf = ParticleFilter(10, f, single, SimpleMvNormal(SA[-2.0^24], SA[1e-20;;]), e1, SimpleMvNormal(SA[2f0^24], SA[0f0;;]); rng = Xoshiro(1)); predict!(pf, []); copy(particles(pf)))
+    @test propagated(BatchedFunction((X, u, p, t) -> Float64.(X) .+ 1)) == propagated(fr)
+
+    # An output cache with undefined elements
+    xs, ys = [zeros(1) for _ in 1:3], Vector{Vector{Float64}}(undef, 3)
+    L = LowLevelParticleFilters
+    mmc = UKFMeasurementModel{false,false}(id, [1.0;;], 1, 0, -, L.weighted_mean, L.weighted_cov, L.cross_cov, L.SigmaPointCache(xs, ys))
+    kf = UnscentedKalmanFilter(single, mmc, [1.0;;]; nu = 0)
+    correct!(kf, [], [1.0])
+    @test kf.x ≈ [0.5]
+end
+
+@testset "Simulation without noise and with wrapped measurement models" begin
+    L = LowLevelParticleFilters
+    V1, C1 = SA[1f0; 0f0;;], SA[1f0 0f0]
+    kf1(mm) = DirectionalMUKF(; dynamics = (x, u, p, t) -> x, V = V1, measurement_model = mm, R1 = SA[1f0 0; 0 1f0], d0 = SimpleMvNormal(SA[1f0, 2f0], SA[1f0 0; 0 1f0]), nu = 0)
+    lin = LinearMeasurementModel(C1, 0, SA[1f0;;])
+    ip = DirectionalMeasurementModel((y, x, u, p, t) -> (y[1] = x[1]; nothing), SA[1f0;;]; ny = 1, V = V1)
+    aug = UKFMeasurementModel{Float32,false,true}((x, u, p, t, e) -> x[SA[1]] .+ e, SA[1f0;;]; nx = 2, ny = 1)
+    for (mm, y) in ((lin, [1]), (ip, [1]), (aug, [1]), (L.CompositeMeasurementModel(ip, lin), [1, 1]), (QuantizedMeasurementModel(aug, 1f0), [1]))
+        kf = kf1(mm)
+        Random.seed!(1); r = rand(); Random.seed!(1)
+        ys = L.sample_measurement(kf, kf.x, Float32[]; noise = false)
+        @test rand() == r
+        @test ys == y && eltype(ys) == Float32
+        @test L.measurement_oop(kf)(kf.x, Float32[], nothing, 0) == y
+        @test length(simulate(kf, [Float32[], Float32[]])[3][1]) == length(y)
+    end
+end
+
 @testset "Order, scaling and orthonormalization of the directions" begin
     V0 = V(d0.μ, SA[0.7], nothing, 0)*SA[1.0 0.5; 0 1.0] # The columns are not orthogonal
     predicted(V) = (kf = DirectionalMUKF(; dynamics = f, V, measurement_model = mm, common...); predict!(kf, SA[0.7]); kf)

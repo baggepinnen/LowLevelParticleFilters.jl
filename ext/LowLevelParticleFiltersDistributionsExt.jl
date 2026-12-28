@@ -84,10 +84,7 @@ LowLevelParticleFilters.extended_logpdf(d::Distribution, args...) = Distribution
 Base.@propagate_inbounds function LowLevelParticleFilters.propagate_particles!(pf::LowLevelParticleFilters.ParticleFilter, u, p, t::Real, d::Distributions.Sampleable)
     f = pf.dynamics
     x,xp = pf.state.x, pf.state.xprev
-    if f isa LowLevelParticleFilters.BatchedFunction
-        LowLevelParticleFilters._evaluate_batch!(x, f, LowLevelParticleFilters._point_matrix(xp), u, p, t)
-        return LowLevelParticleFilters.add_noise!(pf, d)
-    end
+    f isa LowLevelParticleFilters.BatchedFunction && return LowLevelParticleFilters._propagate_batch!(pf, LowLevelParticleFilters._point_matrix(xp), u, p, t, d)
     VecT = eltype(pf.state.x)
     D = length(VecT)
     noise = zeros(D)

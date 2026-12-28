@@ -84,7 +84,7 @@ where the matrix `V` has size `nx × nxn` with linearly independent columns. As 
 - `names`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals.
 
 The Boolean type parameters have the same meaning as for the [`UnscentedKalmanFilter`](@ref):
-- `IPD`: The dynamics function operates in-place. If the type parameters are omitted, this is determined from the methods of the function. A new output array is allocated for each evaluation.
+- `IPD`: The dynamics function operates in-place. If the type parameters are omitted, this is determined from the methods of the function. Specify the type parameter if the argument types of the function are restricted. A new output array is allocated for each evaluation.
 - `AUGD`: The dynamics function is augmented with a noise input, see "Augmented dynamics" below. The default is `false`.
 
 For maximum performance, let `d0`, `R1`, `V` and the output of `dynamics` be static arrays.
@@ -480,9 +480,15 @@ function sample_state(kf::DirectionalMUKF{IPD,AUGD}, x, u, p = parameters(kf), t
     xp = f(x, u, p, t)
     noise ? xp .+ rand(SimpleMvNormal(get_mat(kf.R1, x, u, p, t))) : xp
 end
-function sample_measurement(kf::DirectionalMUKF, x, u, p = parameters(kf), t = index(kf)*kf.Ts; noise = true)
-    mm = kf.measurement_model
-    g = _oop(Val(isinplace(mm)), measurement(mm), kf.ny)
-    e = rand(SimpleMvNormal(get_mat(mm.R2, x, u, p, t))) .* noise
-    mm isa UKFMeasurementModel{<:Any,true} ? g(x, u, p, t, e) : g(x, u, p, t) .+ e
+sample_measurement(kf::DirectionalMUKF, x, u, p = parameters(kf), t = index(kf)*kf.Ts; noise = true) = _sample_measurement(kf.measurement_model, x, u, p, t, noise)
+
+function _sample_measurement(mm::AbstractMeasurementModel, x, u, p, t, noise)
+    g = _oop(Val(isinplace(mm)), measurement(mm), mm.ny)
+    if mm isa UKFMeasurementModel{<:Any,true}
+        R2 = get_mat(mm.R2, x, u, p, t)
+        return g(x, u, p, t, noise ? rand(SimpleMvNormal(R2)) : _zero_noise(R2))
+    end
+    y = g(x, u, p, t)
+    noise ? y .+ rand(SimpleMvNormal(get_mat(mm.R2, x, u, p, t))) : y
 end
+_sample_measurement(mm::CompositeMeasurementModel, args...) = mapreduce(m -> _sample_measurement(m, args...), vcat, mm.models)

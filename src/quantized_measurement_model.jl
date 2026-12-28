@@ -88,6 +88,7 @@ end
 isinplace(model::QuantizedMeasurementModel) = isinplace(model.inner)
 has_oop(model::QuantizedMeasurementModel) = !isinplace(model.inner)
 measurement(model::QuantizedMeasurementModel) = measurement(model.inner)
+_sample_measurement(model::QuantizedMeasurementModel, args...) = _sample_measurement(model.inner, args...)
 
 quantization_step(Δ::Number, i) = Δ
 quantization_step(Δ, i) = Δ[i]
