@@ -195,6 +195,7 @@ function DirectionalMUKF{IPD,AUGD}(;
     end
     if V isa AbstractMatrix
         nz = nx + nw
+        size(V, 2) == 0 && throw(ArgumentError("V has no columns, which corresponds to affine dynamics. Use a KalmanFilter or an ExtendedKalmanFilter for such dynamics."))
         size(V, 1) == nz && 1 <= size(V, 2) <= nz || throw(ArgumentError("V must have $nz rows and between 1 and $nz columns, got size $(size(V))."))
     end
     x = convert_x0_type(mean(d0))

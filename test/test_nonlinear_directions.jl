@@ -99,11 +99,13 @@ const us = [SA[1.0*(-1)^i] for i in 1:10]
     @test distance(S*e2.V, e1.V) < 1e-6
     @test estimate_nonlinear_directions(Js[1], R).λ ≈ estimate_nonlinear_directions(Js[1:1], R).λ
     @test estimate_nonlinear_directions(Js, R; P = 4I(6)).λ ≈ estimate_nonlinear_directions(Js, R; P = I(6)).λ ./ 4
+    @test estimate_nonlinear_directions(Js, R; P = fill(4I(6), 10)).λ ≈ estimate_nonlinear_directions(Js, R; P = 4I(6)).λ
 
     # Linear dynamics
     e = est((x, u, p, t) -> A*x, xs, us, R)
-    @test size(e.V) == (6, 1)
-    @test sum(e.λ) < 1e-20
+    @test size(e.V) == (6, 0)
+    @test iszero(e.λ) && iszero(e.neglected)
+    @test size(est((x, u, p, t) -> A*x, xs, us, R; nxn = 2).V) == (6, 2)
 
     # Noise input: the noise enters nonlinearly together with x[1]
     g(x, w) = SA[0.9x[1] + 0.1x[2], 0.8x[2] + sin(x[1] + 2w[1])]
@@ -186,6 +188,39 @@ end
         s = forward_trajectory(DirectionalMUKF(; V = Vi, common...), u, y)
         @test s.xt ≈ sol.xt rtol = 0.02
         @test s.ll ≈ sol.ll rtol = 1e-3
+    end
+
+    # The method for a solution is equal to the method with separate arguments
+    inds = 50:10:190
+    est(args...; kwargs...) = estimate_nonlinear_directions(args...; rng = Xoshiro(1), kwargs...)
+    e = est(sol; inds)
+    @test e.λ ≈ est(F, sol.xt[inds], u[inds], sol.Rt[inds]; t = sol.t[inds], P = sol.R[inds .+ 1]).λ
+    @test size(est(sol).V, 1) == 6
+    @test_throws "last time step" est(sol; inds = 200)
+    @test_throws ArgumentError est(sol; inds = 1:0)
+    ekf = ExtendedKalmanFilter(F, mm, common.R1, common.d0; nu = 1, Ts)
+    sqekf = SqExtendedKalmanFilter(F, (x, u, p, t) -> mm.C*x, common.R1, mm.R2, common.d0; nu = 1, ny = 2, Ts)
+    ip!(xp, x, u, p, t) = (xp .= F(x, u, p, t); nothing)
+    ekf_ip = ExtendedKalmanFilter(ip!, mm, common.R1, common.d0; nu = 1, Ts)
+    e_ekf = est(forward_trajectory(ekf, u, y); inds)
+    @test e_ekf.λ ≈ e.λ rtol = 0.05
+    @test est(forward_trajectory(sqekf, u, y); inds).λ ≈ e_ekf.λ rtol = 1e-6
+    @test est(forward_trajectory(ekf_ip, u, y); inds).λ ≈ e_ekf.λ rtol = 1e-6
+    kf = KalmanFilter(exp(Matrix(A)*Ts), zeros(6, 1), Matrix(mm.C), 0, Matrix(common.R1), Matrix(mm.R2), SimpleMvNormal(zeros(6), Matrix(R)); Ts)
+    @test_throws "not supported" est(forward_trajectory(kf, u, y); inds)
+    @test_throws "affine" DirectionalMUKF(; common..., V = zeros(6, 0))
+
+    # Augmented dynamics, where the noise enters nonlinearly together with x[1]
+    g(x, u, p, t, w) = SA[0.9x[1] + 0.1x[2] + 0.1w[1], 0.8x[2] + sin(x[1] + 2w[1])]
+    mmg = LinearMeasurementModel(SA[1.0 0], 0, SA[0.1;;])
+    d0g = SimpleMvNormal(SA[0.0, 0.0], SA[1.0 0; 0 1])
+    ukfa = UnscentedKalmanFilter{false,false,true,false}(g, mmg, SA[0.1;;], d0g; nu = 1, ny = 1)
+    dkfa = DirectionalMUKF{false,true}(; dynamics = g, V = SA[1.0; 0; 2;;], measurement_model = mmg, R1 = SA[0.1;;], d0 = d0g, nu = 1)
+    ya = [SA[sin(0.1i)] for i in 1:50]
+    for filter in (ukfa, dkfa)
+        ea = est(forward_trajectory(filter, u[1:50], ya); tol = 1e-10)
+        @test size(ea.V) == (3, 1)
+        @test ea.V ./ ea.V[1] ≈ [1, 0, 2] atol = 1e-6
     end
 
     # Covariance after one prediction, compared to Monte Carlo sampling and to a filter with directions that do not enter nonlinearly
