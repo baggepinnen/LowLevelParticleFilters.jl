@@ -1,0 +1,144 @@
+module NonlinearDirectionsTests # Separate namespace, since the file defines constants
+using LowLevelParticleFilters, LinearAlgebra, StaticArrays, Statistics, Random, Test
+import ForwardDiff, SeeToDee
+using LowLevelParticleFilters: SimpleMvNormal
+
+# Chain of three masses with a cubic spring between the first two masses and friction on the last mass
+const A = let k = 20.0, c = 0.3, T = [2.0 -1 0; -1 2 -1; 0 -1 1]
+    SMatrix{6,6}([zeros(3, 3) I(3); -k*T -c*T])
+end
+const B = SMatrix{6,2}([0.0 0; 0 0; 0 0; -1 0; 1 0; 0 -1])
+const V = SMatrix{6,2}([1.0 0; -1 0; 0 0; 0 0; 0 0; 0 1])
+const Bu = SA[0, 0, 0, 0, 0, 1.0]
+φ(z) = SA[40z[1]^3, 2tanh(5z[2])]
+f(x, u, p, t) = A*x + Bu*u[1] + B*φ(V'x)
+const u0 = SA[0.0]
+rk4(Ts) = SeeToDee.Rk4(f, Ts)
+jacobian(F, x) = Matrix(ForwardDiff.jacobian(x -> F(x, u0, nothing, 0), x))
+# Relative variation of the Jacobian outside the span of W
+function outside(Js, W)
+    J̄ = mean(Js)
+    D = reduce(vcat, [J - J̄ for J in Js])
+    Q = Matrix(qr(Matrix(W)).Q)
+    norm(D - D*Q*Q')/norm(D)
+end
+# Principal angle between subspaces of equal dimension
+distance(U, W) = opnorm((I - Matrix(qr(U).Q)*Matrix(qr(U).Q)')*Matrix(qr(W).Q))
+
+@testset "from continuous-time matrices" begin
+    @test nonlinear_directions(A, V, 0.1) ≈ exp(Matrix(A)*0.05)'*V
+    @test nonlinear_directions(A, V[:, 1], 0.1) ≈ nonlinear_directions(A, V, 0.1)[:, 1:1]
+    rng = Xoshiro(1)
+    X = [SVector{6}(0.05*randn(rng, 6)) for _ in 1:100]
+    hs = (0.01, 0.005)
+    Js = [[jacobian(rk4(h), x) for x in X] for h in hs]
+    rate(W) = log2(outside(Js[1], W(hs[1]))/outside(Js[2], W(hs[2])))
+    @test rate(h -> V) ≈ 1 atol = 0.2
+    @test rate(h -> nonlinear_directions(A, V, h)) ≈ 2 atol = 0.2
+    @test rate(h -> nonlinear_directions(A, V, h; order = 2)) ≈ 4 atol = 0.4
+
+    W = nonlinear_directions(A, V, 0.1; order = 2)
+    @test size(W) == (6, 4)
+    @test W'W ≈ I
+    @test size(nonlinear_directions(A, V, 0.1; order = 5)) == (6, 6)
+    # Unobservable directions are never included
+    Au = [Matrix(A) zeros(6, 2); ones(2, 6) -I(2)]
+    W = nonlinear_directions(Au, [V; zeros(2, 2)], 0.1; order = 5)
+    @test size(W) == (8, 6)
+    @test norm(W[7:8, :]) < 1e-12
+
+    @test_throws DimensionMismatch nonlinear_directions(A, V[1:5, :], 0.1)
+    @test_throws ArgumentError nonlinear_directions(A, V, 0.1; order = 0)
+end
+
+const R = SMatrix{6,6}(Diagonal(SA[1e-3, 1e-3, 1e-3, 1e-2, 1e-2, 1e-2])) + 1e-4*ones(SMatrix{6,6})
+const xs = [SVector{6}(0.1*randn(Xoshiro(i), 6)) for i in 1:10]
+const us = [SA[1.0*(-1)^i] for i in 1:10]
+
+@testset "from sampled Jacobians" begin
+    est(F, args...; kwargs...) = estimate_nonlinear_directions(F, args...; rng = Xoshiro(1), kwargs...)
+
+    # Forward Euler preserves the directions
+    e = est(SeeToDee.ForwardEuler(f, 0.05), xs, us, R; tol = 1e-10)
+    @test size(e.V) == (6, 2)
+    @test distance(e.V, Matrix(V)) < 1e-6
+    @test e.V'R*e.V ≈ I
+    @test issorted(e.λ, rev = true)
+    @test e.neglected[end] == 0
+    @test e.neglected[1] ≈ sum(e.λ[2:end])/sum(e.λ)
+
+    F = rk4(0.05)
+    e = est(F, xs, us, R)
+    @test e.neglected[2] < 0.01 && e.λ[end] > 0
+    @test size(est(F, xs, us, R; tol = 0).V, 2) == 6
+    @test size(est(F, xs, us, R; nxn = 3).V, 2) == 3
+    @test est(F, xs, us, fill(R, 10); t = zeros(10)).λ ≈ e.λ
+
+    # The significance is invariant to a change of coordinates, and the directions are transformed correspondingly
+    S = Diagonal(SA[1.0, 10, 0.1, 5, 1, 100])
+    Js = [[jacobian(F, x + 0.05*randn(rng, SVector{6})) for _ in 1:50] for (x, rng) in zip(xs, Xoshiro.(1:10))]
+    e1 = estimate_nonlinear_directions(Js, R; nxn = 2)
+    e2 = estimate_nonlinear_directions([[S*J/S for J in Ji] for Ji in Js], S*R*S; nxn = 2)
+    @test e1.λ[1:3] ≈ e2.λ[1:3] rtol = 1e-6
+    @test distance(S*e2.V, e1.V) < 1e-6
+    @test estimate_nonlinear_directions(Js[1], R).λ ≈ estimate_nonlinear_directions(Js[1:1], R).λ
+    @test estimate_nonlinear_directions(Js, R; P = 4I(6)).λ ≈ estimate_nonlinear_directions(Js, R; P = I(6)).λ ./ 4
+
+    # Linear dynamics
+    e = est((x, u, p, t) -> A*x, xs, us, R)
+    @test size(e.V) == (6, 1)
+    @test sum(e.λ) < 1e-20
+
+    # Noise input: the noise enters nonlinearly together with x[1]
+    g(x, w) = SA[0.9x[1] + 0.1x[2], 0.8x[2] + sin(x[1] + 2w[1])]
+    Js = [ForwardDiff.jacobian(z -> g(z[SA[1, 2]], z[SA[3]]), randn(Xoshiro(i), SVector{3})) for i in 1:50]
+    e = estimate_nonlinear_directions(Js, Matrix(1.0I, 3, 3); tol = 1e-10)
+    @test size(e.V) == (3, 1)
+    @test e.V ./ e.V[1] ≈ [1, 0, 2]
+
+    @test_throws ArgumentError estimate_nonlinear_directions(Js[1:1], Matrix(1.0I, 3, 3))
+    @test_throws ArgumentError estimate_nonlinear_directions(Js, Matrix(1.0I, 3, 3); nxn = 4)
+    @test_throws DimensionMismatch estimate_nonlinear_directions(Js, Matrix(1.0I, 2, 2))
+    @test_throws DimensionMismatch est(F, xs, us[1:3], R)
+    @test_throws "P" estimate_nonlinear_directions([zeros(2, 2), zeros(2, 2)], Matrix(1.0I, 2, 2)) # Singular predicted covariance
+end
+
+@testset "bound on the neglected part" begin
+    # g(ξ) = F - affine part; E|g - E[g | first r directions]|^2 is estimated using pairs of samples that differ in the other directions
+    F = rk4(0.1)
+    x, P = xs[1], Matrix(1.0I, 6, 6)
+    e = estimate_nonlinear_directions(F, [x], [u0], R; N = 5000, P, nxn = 6, rng = Xoshiro(1))
+    G = R*e.V # x = G ξ, ξ ~ N(0, I)
+    rng = Xoshiro(2)
+    J̄ = mean(jacobian(F, SVector{6}(x + G*randn(rng, 6))) for _ in 1:5000)
+    g(ξ) = F(SVector{6}(x + G*ξ), u0, nothing, 0) - J̄*(G*ξ)
+    for r in 1:3
+        res = mean(1:20000) do _
+            ξ = randn(rng, 6)
+            ξ2 = [ξ[1:r]; randn(rng, 6 - r)]
+            sum(abs2, g(ξ) - g(ξ2))/2
+        end
+        bound = sum(e.λ[r+1:end])
+        @test bound/10 < res < 1.1bound
+    end
+end
+
+@testset "in the filter" begin
+    Ts = 0.05
+    F = rk4(Ts)
+    mm = LinearMeasurementModel(SA[1.0 0 0 0 0 0; 0 0 1 0 0 0], 0, SA[1e-3 0; 0 1e-3])
+    common = (; dynamics = F, measurement_model = mm, R1 = SMatrix{6,6}(Diagonal(SA[1e-6, 1e-6, 1e-6, 1e-2, 1e-2, 1e-2])), d0 = SimpleMvNormal(zero(SVector{6}), R), nu = 1, Ts)
+    u = [SA[6sign(sin(0.7i*Ts))] for i in 1:200]
+    ukf = UnscentedKalmanFilter(F, mm, common.R1, common.d0; nu = 1, ny = 2, Ts)
+    Random.seed!(1)
+    y = simulate(ukf, u)[3]
+    sol = forward_trajectory(ukf, u, y)
+    inds = 50:10:200
+    W = estimate_nonlinear_directions(F, sol.xt[inds], u[inds], sol.Rt[inds]; nxn = 2).V
+    for Vi in (nonlinear_directions(A, V, Ts), W)
+        s = forward_trajectory(DirectionalMUKF(; V = Vi, common...), u, y)
+        @test s.xt ≈ sol.xt rtol = 0.02
+        @test s.ll ≈ sol.ll rtol = 1e-3
+    end
+end
+end

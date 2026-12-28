@@ -109,6 +109,10 @@ If the equations are not available, the directions can be estimated from Jacobia
 
 The result is valid only for the evaluated states. Directions are missing if a branch of a condition, a saturation or a lookup table is not active for any of the states, and a dependence through the condition itself, e.g., a discontinuity, is not visible in the Jacobian. Include states in all known branches, and verify the result by comparing `dynamics(x + z, u, p, t) - dynamics(x, u, p, t)` with `A*z` for vectors `z` that are orthogonal to the columns of `V` and states `x` that were not used in the estimation. Repeat the calculation for several inputs, since the directions may depend on `u, p, t`. With augmented dynamics, the Jacobians are taken with respect to `[x; w]`, and both `x` and `w` must be varied. The discretization affects the result, since the stages of a Runge-Kutta method evaluate the nonlinearity at states that depend on additional state variables.
 
+Two functions compute directions that represent most of the nonlinearity:
+- [`nonlinear_directions`](@ref) computes the directions of the discrete-time dynamics from the matrices of partially linear continuous-time dynamics.
+- [`estimate_nonlinear_directions`](@ref) computes the directions, and the significance of each direction, from Jacobians evaluated at states sampled from the distribution of the state estimate.
+
 ## Choice of weights
 With [`TrivialParams`](@ref), the unscented transform estimates the mean of ``\\xi^2, \\xi \\sim \\mathcal{N}(0, 1)`` as `2nxn/(2nxn + 1)`. The error increases when `nxn` is reduced, for `nxn = 1` the estimate is 2/3. For `nxn ≤ 3`, the parameters `MerweParams(α = 1.0, β = 0.0, κ = 3.0 - nxn)` correspond to the exact second and fourth moments of ``\\xi`` along each direction in which the sigma points are placed.
 
