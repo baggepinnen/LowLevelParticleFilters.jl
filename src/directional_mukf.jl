@@ -51,6 +51,16 @@ function (f::PartiallyLinearDynamics)(x, u, p, t, w)
     f.Bw === nothing ? x⁺ : x⁺ .+ get_mat(f.Bw, x, u, p, t)*w
 end
 
+# Dynamics that are represented by PartiallyLinearDynamics together with the directions V, where both are computed once per
+# time step from u, p, t. The methods below are extended for such dynamics, see the extension for SeeToDee
+provides_directions(dynamics) = false
+# The PartiallyLinearDynamics and V at one time step
+function evaluate_dynamics end
+default_Ts(dynamics) = 1.0
+check_dynamics(dynamics, AUGD, nw, Ts) = nothing
+
+_uses_jacobian(dynamics) = !(dynamics isa PartiallyLinearDynamics || provides_directions(dynamics))
+
 """
     DirectionalMUKF(; dynamics, V, measurement_model, R1, d0, nu, Ts = 1.0, p = NullParameters(), weight_params = TrivialParams(), Ajac = nothing, names)
     DirectionalMUKF{IPD,AUGD}(; dynamics, V, measurement_model, R1, d0, nu, nw = nothing, kwargs...)
@@ -70,13 +80,13 @@ where the matrix `V` has size `nx × nxn` with linearly independent columns. As 
 - One matrix ``A`` is shared by all sigma points, i.e., ``A`` must not depend on ``x^n``. If the dynamics do not satisfy this assumption, the propagation of the covariance not represented by the sigma points is based on a linearization around the mean, as in an [`ExtendedKalmanFilter`](@ref).
 
 # Arguments
-- `dynamics`: The discrete-time dynamics `x⁺ = f(x, u, p, t)` of the full state, a function `f(x⁺, x, u, p, t)` that operates in-place, or a [`PartiallyLinearDynamics`](@ref). The latter avoids the computation of a Jacobian and propagates only the nonlinear part through the sigma points. A [`BatchedFunction`](@ref) is evaluated at all sigma points in one call.
+- `dynamics`: The discrete-time dynamics `x⁺ = f(x, u, p, t)` of the full state, a function `f(x⁺, x, u, p, t)` that operates in-place, a [`PartiallyLinearDynamics`](@ref), or an integrator from SeeToDee for partially linear continuous-time dynamics, see "Discretization" below. A `PartiallyLinearDynamics` avoids the computation of a Jacobian and propagates only the nonlinear part through the sigma points. A [`BatchedFunction`](@ref) is evaluated at all sigma points in one call.
 - `V`: Matrix with the directions that enter nonlinearly, or a function `V(x, u, p, t)` that returns this matrix. The filter evaluates the function at the mean of the state estimate. The columns do not have to be orthonormal, but the result depends on their order, see the extended help.
 - `measurement_model`: Any [measurement model](@ref measurement_models). A [`LinearMeasurementModel`](@ref) performs the exact update for linear measurements. A [`DirectionalMeasurementModel`](@ref) uses sigma points only along the directions that enter the measurement function nonlinearly, while a [`UKFMeasurementModel`](@ref) uses sigma points of the full state.
 - `R1`: Covariance matrix of the dynamics noise, or a function `(x, u, p, t) -> R1`.
 - `d0`: Initial distribution of the state.
 - `nu`: Number of inputs.
-- `Ts`: Sample interval.
+- `Ts`: Sample interval. The default is the sample interval of the integrator if `dynamics` is an integrator from SeeToDee for partially linear dynamics.
 - `p`: Parameters.
 - `weight_params`: Unscented-transform parameters. The dimension of the sigma points is `nxn`, which affects the default choice [`TrivialParams`](@ref), see the extended help.
 - `Ajac`: Jacobian of `dynamics` with respect to the state, a function `(x, u, p, t) -> A`, or a matrix. It is only used along directions orthogonal to the columns of `V`, terms that depend on `xn = V'x` may thus be omitted. The default is to use ForwardDiff. Must be omitted for [`PartiallyLinearDynamics`](@ref).
@@ -90,6 +100,15 @@ The Boolean type parameters have the same meaning as for the [`UnscentedKalmanFi
 For maximum performance, let `d0`, `R1`, `V` and the output of `dynamics` be static arrays.
 
 Smoothing is not supported. A cross-covariance `R12` in the measurement model is taken into account by the measurement update but not by [`simulate`](@ref), which draws independent noise samples.
+
+# Discretization
+If the continuous-time dynamics have the form ``\\dot x = A x + c(u, p, t) + B φ(V^T x, u, p, t)``, the integrators `SeeToDee.StrangSplitting` and `SeeToDee.ExponentialEuler` result in discrete-time dynamics with the same number of nonlinear directions. An object of either type can be passed as `dynamics`, and the arguments `V` and `Ajac` must then be omitted, since the directions of the discrete-time dynamics are computed by the integrator:
+```julia
+using SeeToDee
+dynamics = SeeToDee.StrangSplitting(φ, A, B, V, Ts; c)
+kf = DirectionalMUKF(; dynamics, measurement_model, R1, d0, nu)
+```
+If the integrator has a noise input, defined by its arguments `Bw` and `W`, use `DirectionalMUKF{false,true}`. See [Discretization for the DirectionalMUKF](@ref) for a comparison with other methods.
 
 # Augmented dynamics
 With `DirectionalMUKF{IPD,true}`, the noise enters through the dynamics function ``x_{t+1} = f(x_t, u_t, p, t, w_t)`` instead of being added to its output, in the same way as for an [`UnscentedKalmanFilter`](@ref) with augmented dynamics. This is required if the noise enters nonlinearly. In this case
@@ -132,7 +151,7 @@ kf = DirectionalMUKF(; dynamics = f, V, measurement_model = mm, R1, d0, nu = 0)
 mutable struct DirectionalMUKF{IPD,AUGD,DT,VT,JT,MMT,R1T,D0T,XT,RT,TS,P,WP,W0} <: AbstractKalmanFilter
     dynamics::DT
     V::VT
-    Ajac::JT # nothing for PartiallyLinearDynamics
+    Ajac::JT # nothing if the dynamics are partially linear
     measurement_model::MMT
     R1::R1T
     d0::D0T
@@ -159,12 +178,12 @@ DirectionalMUKF(; dynamics, kwargs...) = DirectionalMUKF{_only_ip(dynamics),fals
 
 function DirectionalMUKF{IPD,AUGD}(;
     dynamics,
-    V,
+    V = nothing,
     measurement_model::AbstractMeasurementModel,
     R1,
     d0,
     nu::Int,
-    Ts = 1.0,
+    Ts = default_Ts(dynamics),
     p = NullParameters(),
     weight_params = TrivialParams(),
     Ajac = nothing,
@@ -183,8 +202,15 @@ function DirectionalMUKF{IPD,AUGD}(;
         nw = 0
         dynamics isa PartiallyLinearDynamics && dynamics.Bw !== nothing && throw(ArgumentError("A PartiallyLinearDynamics with a noise input matrix Bw requires augmented dynamics, DirectionalMUKF{false,true}(...)."))
     end
-    if dynamics isa PartiallyLinearDynamics
-        Ajac === nothing || throw(ArgumentError("The argument Ajac must be omitted when the dynamics is a PartiallyLinearDynamics."))
+    if provides_directions(dynamics)
+        V === nothing || throw(ArgumentError("The argument V must be omitted for dynamics of type $(nameof(typeof(dynamics))), which provide the directions."))
+        IPD && throw(ArgumentError("Dynamics of type $(nameof(typeof(dynamics))) are out-of-place."))
+        check_dynamics(dynamics, AUGD, nw, Ts)
+    elseif V === nothing
+        throw(ArgumentError("The keyword argument V is required for dynamics of type $(typeof(dynamics))."))
+    end
+    if !_uses_jacobian(dynamics)
+        Ajac === nothing || throw(ArgumentError("The argument Ajac must be omitted for dynamics of type $(nameof(typeof(dynamics)))."))
     elseif Ajac === nothing && !AUGD
         f = _oop(Val(IPD), dynamics, nx)
         Ajac = DefaultJacobian((x, u, p, t) -> ForwardDiff.jacobian(x -> f(x, u, p, t), x))
@@ -206,7 +232,7 @@ function DirectionalMUKF{IPD,AUGD}(;
     w0 = nothing
     if AUGD
         w0 = x isa SVector ? zero(SVector{nw,eltype(x)}) : zeros(eltype(x), nw)
-        if Ajac === nothing && !(dynamics isa PartiallyLinearDynamics)
+        if Ajac === nothing && _uses_jacobian(dynamics)
             Ajac = _augmented_jacobian(_oop(Val(IPD), dynamics, nx), w0)
         end
     end
@@ -451,13 +477,18 @@ function correct!(kf::AbstractKalmanFilter, model::DirectionalMeasurementModel, 
     (; ll, e, S, Sᵪ, K)
 end
 
-function predict!(kf::DirectionalMUKF{IPD}, u, p = parameters(kf), t::Real = index(kf)*kf.Ts; R1 = get_mat(kf.R1, kf.x, u, p, t)) where IPD
+function _dynamics_and_directions(kf::DirectionalMUKF{IPD,AUGD}, x, u, p, t) where {IPD,AUGD}
+    provides_directions(kf.dynamics) && return evaluate_dynamics(kf.dynamics, Val(AUGD), u, p, t)
+    _oop(Val(IPD), kf.dynamics, kf.nx), get_mat(kf.V, x, u, p, t)
+end
+
+function predict!(kf::DirectionalMUKF, u, p = parameters(kf), t::Real = index(kf)*kf.Ts; R1 = get_mat(kf.R1, kf.x, u, p, t))
     (; x, R, w0) = kf
     Rw = _noise_covariance(R1, w0)
-    V = get_mat(kf.V, x, u, p, t)
+    dynamics, V = _dynamics_and_directions(kf, x, u, p, t)
     G, U = _directional_factor(_covariance_times(R, Rw, V, x, w0), V, kf.t)
     W = UKFWeights(kf.weight_params, size(V, 2), eltype(x))
-    m, S = _directional_propagate(_oop(Val(IPD), kf.dynamics, kf.nx), kf.Ajac, x, w0, R, Rw, G, U, V, W, u, p, t)
+    m, S = _directional_propagate(dynamics, kf.Ajac, x, w0, R, Rw, G, U, V, W, u, p, t)
     kf.x = m
     kf.R = w0 === nothing ? symmetrize(S + R1) : symmetrize(S)
     kf.t += 1
