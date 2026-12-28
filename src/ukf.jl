@@ -551,6 +551,10 @@ function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{false,<:Any,true}, 
     (; dynamics, x) = ukf
     sigma_point_cache = ukf.predict_sigma_point_cache
     xsd,xsd0 = sigma_point_cache.x1, sigma_point_cache.x0
+    if dynamics isa BatchedFunction
+        X, W = _split_point_matrix(_sigma_point_matrix(xsd0), x)
+        return _evaluate_batch!(xsd, dynamics, X, u, p, t, W)
+    end
     for i in eachindex(xsd)
         xi, wi = split_augmented(xsd0[i], x, R1)
         xsd[i] = dynamics(xi, u, p, t, wi)
@@ -573,6 +577,7 @@ function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{false,<:Any,false},
     (; dynamics) = ukf
     sigma_point_cache = ukf.predict_sigma_point_cache
     xsd,xsd0 = sigma_point_cache.x1, sigma_point_cache.x0
+    dynamics isa BatchedFunction && return _evaluate_batch!(xsd, dynamics, _sigma_point_matrix(xsd0), u, p, t)
     for i in eachindex(xsd)
         xsd[i] = dynamics(xsd0[i], u, p, t)
     end
@@ -786,6 +791,10 @@ function propagate_sigmapoints_c!(
     xsm = sigma_point_cache.x0
     ys = sigma_point_cache.x1
     (; x) = kf
+    if measurement_model.measurement isa BatchedFunction
+        X, E = _split_point_matrix(_sigma_point_matrix(xsm), x)
+        return _evaluate_batch!(ys, measurement_model.measurement, X, u, p, t, E)
+    end
     for i in eachindex(xsm, ys)
         xi, vi = split_augmented(xsm[i], x, R2)
         ys[i] = measurement_model.measurement(xi, u, p, t, vi)
@@ -805,6 +814,7 @@ function propagate_sigmapoints_c!(
     sigma_point_cache = measurement_model.cache
     xsm = sigma_point_cache.x0
     ys  = sigma_point_cache.x1
+    measurement_model.measurement isa BatchedFunction && return _evaluate_batch!(ys, measurement_model.measurement, _sigma_point_matrix(xsm), u, p, t)
     for i in eachindex(xsm, ys)
         ys[i] = measurement_model.measurement(xsm[i], u, p, t)
     end

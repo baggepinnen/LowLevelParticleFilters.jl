@@ -290,6 +290,10 @@ Base.@propagate_inbounds function propagate_particles!(pf::ParticleFilter, u, p,
     f = dynamics(pf)
     s = state(pf)
     x,xp = s.x, s.xprev
+    if f isa BatchedFunction
+        _evaluate_batch!(x, f, _point_matrix(xp), u, p, t)
+        return add_noise!(pf, d)
+    end
     VecT = eltype(s.x)
     buf = zeros(length(VecT))
     for i = eachindex(x)

@@ -158,6 +158,7 @@ end
 
 include("indexing_matrix.jl")
 include("signalnames.jl")
+include("batched_function.jl")
 include("PFtypes.jl")
 include("solutions.jl")
 include("measurement_model.jl")

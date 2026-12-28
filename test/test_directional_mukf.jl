@@ -2,7 +2,7 @@ module DirectionalMUKFTests # Separate namespace, since the file defines constan
 using LowLevelParticleFilters
 using LowLevelParticleFilters: SimpleMvNormal, multistep_sse, covariance, dynamics
 using Test, Random, LinearAlgebra, StaticArrays, Statistics
-import ForwardDiff
+import Distributions, ForwardDiff
 Random.seed!(0)
 
 const Ts = 0.2
@@ -146,7 +146,6 @@ end
     kf32 = f32((x, u, p, t) -> x[1]^2*SA[1.0f0, 0.7f0]; V = SA[1.0f0; 0.0f0;;], weight_params = MerweParams())
     S = correct!(kf32, SVector{0,Float32}(), SA[1.0f0, 0.7f0]).S
     @test S ≈ 2*SA[1 0.7; 0.7 0.49] + 0.001*I rtol = 1e-3
-    @test_throws ArgumentError DirectionalMeasurementModel((y, x, u, p, t) -> nothing, R2; ny = 2, V = Vy)
 end
 
 @testset "Arrays with dynamic size" begin
@@ -229,7 +228,7 @@ end
 @testset "Type inference" begin
     construct(dynamics, V, measurement_model, R1, d0) = DirectionalMUKF(; dynamics, V, measurement_model, R1, d0, nu = 1)
     @test (@inferred construct(pld, V, mm, R1, d0)) isa DirectionalMUKF
-    construct_noise(dynamics, V, measurement_model, R1, d0) = DirectionalMUKF(; dynamics, V, measurement_model, R1, d0, nu = 1, augmented_dynamics = true)
+    construct_noise(dynamics, V, measurement_model, R1, d0) = DirectionalMUKF{false,true}(; dynamics, V, measurement_model, R1, d0, nu = 1)
     @test (@inferred construct_noise((x, u, p, t, w) -> f(x, u, p, t) .+ w, eye(5), mm, SA[0.1;;], d0)) isa DirectionalMUKF
     # A PartiallyLinearDynamics is not classified as a function that operates in place
     ekf = ExtendedKalmanFilter(KalmanFilter(eye(4), zeros(SMatrix{4,1}), eye(4), 0, R1, R0, d0), f, PartiallyLinearDynamics(eye(4), B, (x, u, p, t) -> SA[0.0]))
@@ -244,9 +243,9 @@ end
     pldw = PartiallyLinearDynamics(A, B, dw, c; Bw)
     Vw(x, u, p, t) = SA[1 0; 0 1; direction(u) 0; 0 0; 0.5 0; 0 0]
     Rw = SA[0.1 0.02; 0.02 0.05]
-    aug = (; measurement_model = mm, R1 = Rw, d0, nu = 1, Ts, augmented_dynamics = true)
-    full = DirectionalMUKF(; dynamics = fw, V = Vw, aug...)
-    part = DirectionalMUKF(; dynamics = pldw, V = Vw, aug...)
+    aug = (; measurement_model = mm, R1 = Rw, d0, nu = 1, Ts)
+    full = DirectionalMUKF{false,true}(; dynamics = fw, V = Vw, aug...)
+    part = DirectionalMUKF{false,true}(; dynamics = pldw, V = Vw, aug...)
     @test full.nw == 2
     @test full.nx == 4
     @test pldw(x[3], u[3], nothing, 0, SA[0.3, -0.2]) ≈ fw(x[3], u[3], nothing, 0, SA[0.3, -0.2])
@@ -256,7 +255,7 @@ end
 
     # All directions, equivalence with the UKF with augmented dynamics
     ukf = UnscentedKalmanFilter{false,false,true,false}(fw, mm, Rw, d0; nu = 1, ny = 2, Ts)
-    @test same(forward_trajectory(ukf, u, yw), forward_trajectory(DirectionalMUKF(; dynamics = fw, V = eye(6), aug...), u, yw))
+    @test same(forward_trajectory(ukf, u, yw), forward_trajectory(DirectionalMUKF{false,true}(; dynamics = fw, V = eye(6), aug...), u, yw))
 
     # Equivalence with a filter with the noise included in the state
     xi = SA[1, 2, 3, 4]; wi = SA[5, 6]; Z = zeros(SMatrix{2,4})
@@ -275,24 +274,24 @@ end
     d5(x, u, p, t, w) = d(x, u, p, t)
     sol = forward_trajectory(additive, u, y)
     for dynamics in ((x, u, p, t, w) -> f(x, u, p, t) + Bw*w, PartiallyLinearDynamics(A, B, d5, c; Bw), PartiallyLinearDynamics(A, B, d5, c; Bw = (x, u, p, t) -> Bw))
-        @test same(sol, forward_trajectory(DirectionalMUKF(; dynamics, V = V0, aug...), u, y))
+        @test same(sol, forward_trajectory(DirectionalMUKF{false,true}(; dynamics, V = V0, aug...), u, y))
     end
     # Noise that enters through d only
-    @test same(forward_trajectory(DirectionalMUKF(; dynamics = PartiallyLinearDynamics(A, B, dw, c), V = Vw, aug...), u, yw),
-        forward_trajectory(DirectionalMUKF(; dynamics = (x, u, p, t, w) -> f(x, u, p, t) - B*d(x, u, p, t) + B*dw(x, u, p, t, w), V = Vw, aug...), u, yw))
+    @test same(forward_trajectory(DirectionalMUKF{false,true}(; dynamics = PartiallyLinearDynamics(A, B, dw, c), V = Vw, aug...), u, yw),
+        forward_trajectory(DirectionalMUKF{false,true}(; dynamics = (x, u, p, t, w) -> f(x, u, p, t) - B*d(x, u, p, t) + B*dw(x, u, p, t, w), V = Vw, aug...), u, yw))
 
     # User-provided Jacobian, covariance given as a function or as Diagonal, arrays with dynamic size
     Ajac(x, u, p, t) = [A(x, u, p, t) Bw] # Valid orthogonally to the directions
-    @test same(ref, forward_trajectory(DirectionalMUKF(; dynamics = fw, V = Vw, aug..., Ajac), u, yw))
-    @test same(ref, forward_trajectory(DirectionalMUKF(; dynamics = fw, V = Vw, aug..., R1 = (x, u, p, t) -> Rw, nw = 2), u, yw))
-    @test same(forward_trajectory(DirectionalMUKF(; dynamics = pldw, V = Vw, aug..., R1 = Diagonal(SA[0.1, 0.2])), u, yw),
-        forward_trajectory(DirectionalMUKF(; dynamics = fw, V = Vw, aug..., R1 = SA[0.1 0; 0 0.2]), u, yw))
+    @test same(ref, forward_trajectory(DirectionalMUKF{false,true}(; dynamics = fw, V = Vw, aug..., Ajac), u, yw))
+    @test same(ref, forward_trajectory(DirectionalMUKF{false,true}(; dynamics = fw, V = Vw, aug..., R1 = (x, u, p, t) -> Rw, nw = 2), u, yw))
+    @test same(forward_trajectory(DirectionalMUKF{false,true}(; dynamics = pldw, V = Vw, aug..., R1 = Diagonal(SA[0.1, 0.2])), u, yw),
+        forward_trajectory(DirectionalMUKF{false,true}(; dynamics = fw, V = Vw, aug..., R1 = SA[0.1 0; 0 0.2]), u, yw))
     dynamic = (; aug..., measurement_model = LinearMeasurementModel(Matrix(C), 0, Matrix(R2)), R1 = Matrix(Rw), d0 = SimpleMvNormal(Vector(d0.μ), Matrix(R0)), V = (args...) -> Matrix{Float64}(Vw(args...)))
-    @test same(ref, forward_trajectory(DirectionalMUKF(; dynamics = (args...) -> Vector(fw(args...)), dynamic...), u, Vector.(yw)))
-    @test same(ref, forward_trajectory(DirectionalMUKF(; dynamics = PartiallyLinearDynamics((a...) -> Matrix(A(a...)), Matrix(B), (a...) -> Vector(dw(a...)), Vector(c); Bw = Matrix(Bw)), dynamic...), u, Vector.(yw)))
+    @test same(ref, forward_trajectory(DirectionalMUKF{false,true}(; dynamics = (args...) -> Vector(fw(args...)), dynamic...), u, Vector.(yw)))
+    @test same(ref, forward_trajectory(DirectionalMUKF{false,true}(; dynamics = PartiallyLinearDynamics((a...) -> Matrix(A(a...)), Matrix(B), (a...) -> Vector(dw(a...)), Vector(c); Bw = Matrix(Bw)), dynamic...), u, Vector.(yw)))
 
     # Generic interface
-    all_directions = DirectionalMUKF(; dynamics = fw, V = eye(6), aug...)
+    all_directions = DirectionalMUKF{false,true}(; dynamics = fw, V = eye(6), aug...)
     @test multistep_sse(all_directions, u, yw; h = 2) ≈ multistep_sse(ukf, u, yw; h = 2)
     reset!(full)
     @test LowLevelParticleFilters.sample_state(full, x[1], u[1], nothing, 0; noise = false) == fw(x[1], u[1], nothing, 0, SA[0.0, 0.0])
@@ -302,7 +301,7 @@ end
     @test measure(part, u[1], yw[1]) == 0
 
     # The mean of the noise is not shared with the output of a simulation, and time-varying covariances determine the noise dimension
-    noise_only = DirectionalMUKF(; dynamics = (x, u, p, t, w) -> w, V = [0.0; 1.0;;], measurement_model = LinearMeasurementModel([1.0;;], 0, [1.0;;]), R1 = [1.0;;;], d0 = SimpleMvNormal([0.0], [1.0;;]), nu = 0, augmented_dynamics = true)
+    noise_only = DirectionalMUKF{false,true}(; dynamics = (x, u, p, t, w) -> w, V = [0.0; 1.0;;], measurement_model = LinearMeasurementModel([1.0;;], 0, [1.0;;]), R1 = [1.0;;;], d0 = SimpleMvNormal([0.0], [1.0;;]), nu = 0)
     @test noise_only.nw == 1
     x0, _, _ = simulate(noise_only, [Float64[] for _ in 1:3]; dynamics_noise = false)
     x0[2][1] = 7
@@ -311,8 +310,42 @@ end
     @test noise_only.x == [0]
 
     @test_throws ArgumentError DirectionalMUKF(; dynamics = pldw, V, measurement_model = mm, common...) # Bw without augmented dynamics
-    @test_throws ArgumentError DirectionalMUKF(; dynamics = fw, V = Vw, aug..., R1 = (x, u, p, t) -> Rw) # nw missing
-    @test_throws ArgumentError DirectionalMUKF(; dynamics = fw, V = eye(4), aug...)
+    @test_throws ArgumentError DirectionalMUKF{false,true}(; dynamics = fw, V = Vw, aug..., R1 = (x, u, p, t) -> Rw) # nw missing
+    @test_throws ArgumentError DirectionalMUKF{false,true}(; dynamics = fw, V = eye(4), aug...)
+end
+
+@testset "Functions that operate in-place, noise as an argument of the measurement function" begin
+    inplace(f) = (y, args...) -> (y .= f(args...); nothing)
+    fi!(xp, x, u, p, t) = (xp .= f(x, u, p, t); nothing)
+    fw(x, u, p, t, w) = f(x, u, p, t) + SA[0, 0, w[1]*x[1], 0]
+    g(x, u, p, t) = SA[(x[1] - x[4])^2 + x[2] + u[1], x[3] - x[2]]
+    gi!(y, x, u, p, t) = (y .= g(x, u, p, t); nothing)
+    ge(x, u, p, t, e) = g(x, u, p, t) .* (1 .+ e)
+    static = (; R1, d0, nu = 1, Ts, V)
+    dynamic = (; R1 = Matrix(R1), d0 = SimpleMvNormal(Vector(d0.μ), Matrix(R0)), nu = 1, Ts, V = (args...) -> Matrix{Float64}(V(args...)))
+    ukfmm(g, IPM, AUGM) = UKFMeasurementModel{Float64,IPM,AUGM}(g, Matrix(R2); nx = 4, ny = 2)
+    ekfmm(g, IPM) = EKFMeasurementModel{Float64,IPM}(g, Matrix(R2); nx = 4, ny = 2)
+    dirmm(g) = DirectionalMeasurementModel(g, Matrix(R2); ny = 2, V = eye(4))
+    @test LowLevelParticleFilters.isinplace(dirmm(gi!))
+    @test DirectionalMUKF(; dynamics = fi!, dynamic..., measurement_model = mm) isa DirectionalMUKF{true,false}
+    for (ip, oop) in ((ukfmm(gi!, true, false), ukfmm(g, false, false)), (ekfmm(gi!, true), ekfmm(g, false)), (dirmm(gi!), dirmm(g)), (ukfmm(inplace(ge), true, true), ukfmm(ge, false, true)))
+        ref = DirectionalMUKF(; dynamics = f, static..., measurement_model = oop)
+        yn = simulate(ref, u)[3]
+        sol = forward_trajectory(ref, u, yn)
+        for (dynamics, settings, measurement_model) in ((f, static, ip), (fi!, static, oop), (fi!, dynamic, ip))
+            kfi = DirectionalMUKF(; dynamics, settings..., measurement_model)
+            @test same(sol, forward_trajectory(kfi, u, yn))
+            @test multistep_sse(kfi, u, yn; h = 2) ≈ multistep_sse(ref, u, yn; h = 2)
+            @test length(simulate(kfi, u)[3][1]) == 2
+        end
+        # The same measurement update as the UKF
+        a, b = deepcopy(ref), UnscentedKalmanFilter(f, oop, R1, d0; nu = 1, ny = 2, Ts)
+        reset!(a)
+        @test correct!(a, u[1], yn[1]).ll ≈ correct!(b, u[1], yn[1]).ll
+    end
+    # Augmented dynamics that operate in-place
+    aug = (; V = eye(5), measurement_model = mm, R1 = SA[0.1;;], d0, nu = 1, Ts)
+    @test same(forward_trajectory(DirectionalMUKF{false,true}(; dynamics = fw, aug...), u, y), forward_trajectory(DirectionalMUKF{true,true}(; dynamics = inplace(fw), aug...), u, y))
 end
 
 @testset "BatchedFunction" begin
@@ -370,14 +403,14 @@ end
     Bw = SA[0.1 0; 0 0.2; 0 0; 0.3 1.0]
     fw(x, u, p, t, w) = A(x, u, p, t)*x + c + Bw*w + B*dw(x, u, p, t, w)
     Vw(x, u, p, t) = SA[1 0; 0 1; direction(u) 0; 0 0; 0.5 0; 0 0]
-    aug = (; V = Vw, measurement_model = mm, R1 = SA[0.1 0.02; 0.02 0.05], d0, nu = 1, Ts, augmented_dynamics = true)
-    ref = forward_trajectory(DirectionalMUKF(; dynamics = fw, aug...), u, y)
+    aug = (; V = Vw, measurement_model = mm, R1 = SA[0.1 0.02; 0.02 0.05], d0, nu = 1, Ts)
+    ref = forward_trajectory(DirectionalMUKF{false,true}(; dynamics = fw, aug...), u, y)
     for dynamics in (BatchedFunction(static(fw)), BatchedFunction(static(fw), fw), PartiallyLinearDynamics(A, B, BatchedFunction(dwb), c; Bw))
-        kfb = DirectionalMUKF(; dynamics, aug...)
+        kfb = DirectionalMUKF{false,true}(; dynamics, aug...)
         @test same(ref, forward_trajectory(kfb, u, y))
         @test measure(kfb, u[1], y[1]) == 0
     end
-    kfb = DirectionalMUKF(; dynamics = BatchedFunction(col(vec_(fw))), aug..., V = (a...) -> Matrix{Float64}(Vw(a...)), measurement_model = LinearMeasurementModel(Matrix(C), 0, Matrix(R2)), R1 = Matrix(aug.R1), d0 = SimpleMvNormal(Vector(d0.μ), Matrix(R0)))
+    kfb = DirectionalMUKF{false,true}(; dynamics = BatchedFunction(col(vec_(fw))), aug..., V = (a...) -> Matrix{Float64}(Vw(a...)), measurement_model = LinearMeasurementModel(Matrix(C), 0, Matrix(R2)), R1 = Matrix(aug.R1), d0 = SimpleMvNormal(Vector(d0.μ), Matrix(R0)))
     @test same(ref, forward_trajectory(kfb, u, Vector.(y)))
 
     # Element type Float32, the functions are evaluated with and return Float32
@@ -405,6 +438,14 @@ end
     # The object is classified as out-of-place also if the method of single has optional or restricted arguments
     single(x::SVector, u, p, t, w = nothing) = f(x, u, p, t)
     @test same(forward_trajectory(ukf(f, g), u, y), forward_trajectory(ukf(BatchedFunction(static(f), single), g), u, y))
+    # A function with a single output
+    for d1 in (BatchedFunction((X, u, p, t) -> sin.(X[SA[1], :] .+ X[SA[2], :])), BatchedFunction((X, u, p, t) -> sin.(X[1, :] + X[2, :])'))
+        kfb, kfs = map((d1, (x, u, p, t) -> SA[sin(x[1] + x[2])])) do d
+            DirectionalMUKF(; dynamics = PartiallyLinearDynamics(A, B, d, c), V = SA[1.0; 1; 0; 0;;], measurement_model = mm, common...)
+        end
+        @test same(forward_trajectory(kfb, u, y), forward_trajectory(kfs, u, y))
+        @test measure(kfb, u[1], y[1]) == 0
+    end
     # The example of the docstring, the same code for scalars and for one vector per state variable
     function substeps(x, v, u)
         h = 0.01
@@ -426,6 +467,62 @@ end
     @test_throws DimensionMismatch predict!(DirectionalMUKF(; dynamics = BatchedFunction((X, u, p, t) -> X[:, 1], f), V, measurement_model = mm, common...), u[1])
 end
 
+@testset "BatchedFunction in the UKF and in particle filters" begin
+    step!(kf, u, y) = (correct!(kf, u, y); predict!(kf, u); nothing)
+    measure(kf, u, y) = (step!(kf, u, y); @allocated step!(kf, u, y))
+    col(f) = (X, u, p, t, W...) -> reduce(hcat, [f(X[:, i], u, p, t, map(W -> W[:, i], W)...) for i in axes(X, 2)])
+    static(f) = (X, u, p, t, W...) -> hcat(ntuple(i -> f(X[:, i], u, p, t, map(W -> W[:, i], W)...), Val(size(X, 2)))...)
+    sizes = Tuple{Int,Int}[]
+    counted(f) = BatchedFunction((X, args...) -> (push!(sizes, size(X)); f(X, args...)))
+    g(x, u, p, t) = SA[(x[1] - x[4])^2 + x[2] + u[1], x[3] - x[2]]
+    fw(x, u, p, t, w) = f(x, u, p, t) + SA[0, 0, w[1]*x[1], w[2]]
+    ge(x, u, p, t, e) = g(x, u, p, t) .* (1 .+ e)
+    Rw = SA[0.1 0; 0 0.2]
+    ukf(f, g; kwargs...) = UnscentedKalmanFilter{false,false,false,false}(f, g, R1, R2, d0; nu = 1, ny = 2, Ts, kwargs...)
+    ukfa(f, g) = UnscentedKalmanFilter{false,false,true,true}(f, g, Rw, R2, d0; nu = 1, ny = 2, Ts)
+    for (filter, f, g) in ((ukf, f, g), (ukfa, fw, ge))
+        ref = forward_trajectory(filter(f, g), u, y)
+        kfb = filter(BatchedFunction(static(f)), BatchedFunction(static(g)))
+        @test same(ref, forward_trajectory(kfb, u, y))
+        @test measure(kfb, u[1], y[1]) == 0
+        empty!(sizes)
+        step!(filter(counted(static(f)), counted(static(g))), u[1], y[1])
+        @test sizes == fill((4, filter === ukf ? 9 : 13), 2)
+    end
+    # Arrays with dynamic size
+    n = 51
+    kfl(f, g) = UnscentedKalmanFilter(f, g, Matrix(1.0I, n, n), Matrix(1.0I, 1, 1), SimpleMvNormal(zeros(n), Matrix(1.0I, n, n)); nu = 0, ny = 1)
+    ul, yl = [Float64[] for _ in 1:3], [randn(1) for _ in 1:3]
+    @test same(forward_trajectory(kfl((x, u, p, t) -> sin.(x), (x, u, p, t) -> x[1:1].^2), ul, yl), forward_trajectory(kfl(BatchedFunction((X, u, p, t) -> sin.(X)), BatchedFunction((X, u, p, t) -> X[1:1, :].^2)), ul, yl))
+    # The gradient with respect to a parameter
+    cost(f) = q -> loglik(UnscentedKalmanFilter(f, mm, R1, SimpleMvNormal(d0.μ .+ 0q, R0 .+ 0q); nu = 1, ny = 2, Ts, p = q), u, y)
+    fq(x, u, p, t) = p*f(x, u, nothing, t)
+    @test ForwardDiff.derivative(cost(BatchedFunction(static(fq))), 1.0) ≈ ForwardDiff.derivative(cost(fq), 1.0)
+
+    # Particle filters
+    N = 100
+    fv(x, u, p, t) = SVector{4}(f(x, u, p, t))
+    df, dg = SimpleMvNormal(zeros(SVector{4}), R1), SimpleMvNormal(zeros(SVector{2}), R2)
+    pf(f, g, df) = ParticleFilter(N, f, g, df, dg, d0; rng = Xoshiro(1), nu = 1, ny = 2, Ts)
+    fnoise(x, u, p, t, noise = false) = f(x, u, p, t) .+ 0.1*noise
+    lg(x, u, y, p, t) = LowLevelParticleFilters.extended_logpdf(dg, y - g(x, u, p, t))
+    gnoise(x, u, p, t, noise = false) = g(x, u, p, t)
+    apf(f; threads = false) = AdvancedParticleFilter(N, f, gnoise, lg, df, d0; rng = Xoshiro(1), nu = 1, ny = 2, Ts, threads)
+    batched(f) = counted(col(f))
+    colnoise = counted((X, u, p, t, noise = false) -> reduce(hcat, [fnoise(X[:, i], u, p, t, noise) for i in axes(X, 2)]))
+    dist = Distributions.MvNormal(zeros(4), Matrix(R1))
+    for (a, b) in ((pf(fv, g, df), pf(batched(fv), batched(g), df)), (pf(fv, g, dist), pf(batched(fv), batched(g), dist)), (apf(fnoise), apf(colnoise)), (apf(fnoise), apf(colnoise; threads = true)),
+        (AuxiliaryParticleFilter(pf(fv, g, df)), AuxiliaryParticleFilter(pf(batched(fv), batched(g), df))), (AuxiliaryParticleFilter(apf(fnoise)), AuxiliaryParticleFilter(apf(colnoise))))
+        empty!(sizes)
+        sa, sb = forward_trajectory(a, u, y), forward_trajectory(b, u, y)
+        @test sa.x ≈ sb.x
+        @test sa.ll ≈ sb.ll
+        @test !isempty(sizes) && all(==((4, N)), sizes)
+        @test simulate(b, u)[1] isa AbstractVector
+    end
+    @test_throws DimensionMismatch predict!(ukf(BatchedFunction((X, u, p, t) -> X[SA[1, 2], :]), g), u[1])
+end
+
 @testset "Order, scaling and orthonormalization of the directions" begin
     V0 = V(d0.μ, SA[0.7], nothing, 0)*SA[1.0 0.5; 0 1.0] # The columns are not orthogonal
     predicted(V) = (kf = DirectionalMUKF(; dynamics = f, V, measurement_model = mm, common...); predict!(kf, SA[0.7]); kf)
@@ -439,7 +536,7 @@ end
 
 @testset "Errors" begin
     @test_throws ArgumentError DirectionalMUKF(; dynamics = pld, V, measurement_model = mm, common..., Ajac = eye(4))
-    @test_throws ArgumentError DirectionalMUKF(; dynamics = (dx, x, u, p, t) -> nothing, V, measurement_model = mm, common...)
+    @test_throws ArgumentError DirectionalMUKF{true,false}(; dynamics = pld, V, measurement_model = mm, common...)
     @test_throws ArgumentError DirectionalMUKF(; dynamics = f, V = eye(3), measurement_model = mm, common...)
     singular = DirectionalMUKF(; dynamics = f, V = SA[1.0 -1; 0 0; 0 0; 0 0], measurement_model = mm, common...)
     @test_throws FilterPosDefException predict!(singular, u[1])

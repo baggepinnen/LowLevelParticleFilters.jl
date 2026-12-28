@@ -83,7 +83,7 @@ function noisefree_dynamics(f::UnscentedKalmanFilter{IPD,<:Any,AUGD}) where {IPD
     w0 = AUGD ? zero(f.predict_sigma_point_cache.x0[1][length(f.x)+1:end]) : nothing
     NoiseFreeDynamics{IPD}(f.dynamics, w0)
 end
-function noisefree_measurement(f::UnscentedKalmanFilter)
+function noisefree_measurement(f::Union{UnscentedKalmanFilter, DirectionalMUKF})
     mm = f.measurement_model
     if mm isa UKFMeasurementModel{<:Any, true}
         e0 = zero(mm.cache.x0[1][length(f.x)+1:end])
@@ -92,7 +92,7 @@ function noisefree_measurement(f::UnscentedKalmanFilter)
     end
     NoiseFreeMeasurement{isinplace(mm)}(measurement(mm), e0, f.ny)
 end
-innovation_function(f::UnscentedKalmanFilter) = f.measurement_model isa UKFMeasurementModel ? f.measurement_model.innovation : -
+innovation_function(f::Union{UnscentedKalmanFilter, DirectionalMUKF}) = f.measurement_model isa UKFMeasurementModel ? f.measurement_model.innovation : -
 
 function noisefree_dynamics(f::EnsembleKalmanFilter{AUGD}) where AUGD
     NoiseFreeDynamics{false}(f.dynamics, AUGD ? _zero_noise(f.R1) : nothing)
@@ -104,9 +104,7 @@ end
 noisefree_dynamics(f::MUKF{false}) = NoiseFreeDynamics{false}(dynamics(f))
 noisefree_measurement(f::MUKF{false}) = NoiseFreeMeasurement{false}(measurement(f), nothing, f.ny)
 
-noisefree_dynamics(f::DirectionalMUKF) = NoiseFreeDynamics{false}(dynamics(f), f.w0)
-noisefree_measurement(f::DirectionalMUKF) = NoiseFreeMeasurement{false}(measurement(f), nothing, f.ny)
-innovation_function(f::DirectionalMUKF) = f.measurement_model isa UKFMeasurementModel ? f.measurement_model.innovation : -
+noisefree_dynamics(f::DirectionalMUKF{IPD}) where IPD = NoiseFreeDynamics{IPD}(f.dynamics, f.w0)
 
 """
     acc = multistep_fold(op, acc, f, u, y, p, h)

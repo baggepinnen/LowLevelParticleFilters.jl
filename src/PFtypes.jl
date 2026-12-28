@@ -136,6 +136,13 @@ Base.@propagate_inbounds function measurement_equation!(pf::ParticleFilter, u, y
     #         w[i] += extended_logpdf(d, (y-g(x[i],u,p,t))[1])
     #     end
     # else
+        if g isa BatchedFunction
+            Y = _call_batch(g, _point_matrix(x), u, p, t)
+            for i = 1:num_particles(pf)
+                w[i] += extended_logpdf(d, y - _column(typeof(y), Y, i))
+            end
+            return w
+        end
         for i = 1:num_particles(pf)
             w[i] += extended_logpdf(d, y-g(x[i],u,p,t))
         end
@@ -150,7 +157,10 @@ Base.@propagate_inbounds function propagate_particles!(pf::ParticleFilter,u,j::V
     VecT = eltype(s.x)
     D = length(VecT)
     noise = zeros(D)
-    if d === nothing
+    if f isa BatchedFunction
+        _evaluate_batch!(x, f, _point_matrix(xp[j]), u, p, t)
+        d === nothing || add_noise!(pf, d)
+    elseif d === nothing
         for i = eachindex(x)
             x[i] =  f(xp[j[i]], u, p, t)
         end
@@ -280,6 +290,7 @@ Base.@propagate_inbounds function propagate_particles!(pf::AdvancedParticleFilte
     f = dynamics(pf)
     s = state(pf)
     x,xp = s.x, s.xprev
+    f isa BatchedFunction && return _evaluate_batch!(x, f, _point_matrix(xp[j]), u, p, t, noise)
     if pf.threads
         let f = f, xp=xp, j=j, u=u, p=p, t=t, noise=noise
             Threads.@threads :static for i = eachindex(x)
@@ -297,6 +308,7 @@ end
 Base.@propagate_inbounds function propagate_particles!(pf::AbstractParticleFilter, u, p, t::Real, noise::Nothing)
     f = pf.dynamics
     x,xp = particles(pf), state(pf).xprev
+    f isa BatchedFunction && return _evaluate_batch!(x, f, _point_matrix(xp), u, p, t)
     if pf.threads
         Threads.@threads :static for i = eachindex(x)
             @inbounds x[i] = f(xp[i], u, p, t)
@@ -312,6 +324,7 @@ end
 Base.@propagate_inbounds function propagate_particles!(pf::AbstractParticleFilter, u, p, t::Real, noise::Bool=true)
     f = pf.dynamics
     x,xp = particles(pf), state(pf).xprev
+    f isa BatchedFunction && return _evaluate_batch!(x, f, _point_matrix(xp), u, p, t, noise)
     if pf.threads
         Threads.@threads :static for i = eachindex(x)
             @inbounds x[i] = f(xp[i], u, p, t, noise)
