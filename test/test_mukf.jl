@@ -669,6 +669,15 @@ end
         @test counter[] == evaluations
     end
 
+    # The mean is computed with the element type of the value returned by A, also if the state is of lower precision
+    d0_32 = LowLevelParticleFilters.SimpleMvNormal(SA[0f0, 1f8], SMatrix{2,2}(1f0I))
+    for shared_A in (true, false)
+        f = MUKF(; dynamics = (xn, u, p, t) -> SA[-1e8, 0.0], nl_measurement_model = RBMeasurementModel((xn, u, p, t) -> SA[xn[1]], SA[1f0;;], 1),
+            A = (xn, u, p, t) -> SA[u[1]; 0u[1];;], Cl = SA[0f0;;], R1 = SMatrix{2,2}(1f0I), d0 = d0_32, nxn = 1, nu = 1, ny = 1, shared_A)
+        predict!(f, SA[1.00000001])
+        @test f.x[1] ≈ 1 rtol=1e-5
+    end
+
     f_full(x, u, p, t) = d_sh(x[SA[1, 2]], u, p, t) + As * x[SA[3, 4, 5]]
     @test_throws ArgumentError MUKF(; kwargs..., dynamics = LinearizedDynamics(f_full), shared_A = true)
 end

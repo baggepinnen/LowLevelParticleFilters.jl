@@ -128,7 +128,7 @@ function assemble_state(f, xn, xl)
 end
 
 """
-    MUKF(; dynamics, nl_measurement_model::RBMeasurementModel, A, Cl, R1, d0, nxn, nu, ny, Ts=1.0, p=NullParameters(), weight_params=TrivialParams(), names=default_names(length(d0.μ), nu, ny, "MUKF"), shared_A = A isa AbstractArray)
+    MUKF(; dynamics, nl_measurement_model::RBMeasurementModel, A, Cl, R1, d0, nxn, nu, ny, Ts=1.0, p=NullParameters(), weight_params=TrivialParams(), names=default_names(length(d0.μ), nu, ny, "MUKF"), shared_A = A isa Union{AbstractMatrix, AbstractArray{<:Any, 3}})
 
 Marginalized Unscented Kalman Filter for mixed linear/nonlinear state-space models.
 
@@ -169,7 +169,7 @@ where ``x^n`` is the nonlinear substate and ``x^l`` is the linear substate. This
 * `names`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering solutions.
 * `n_inds`: Optional index vector for nonlinear state elements in full state vector (default: `1:nxn`). Allows arbitrary state ordering.
 * `l_inds`: Optional index vector for linear state elements in full state vector (default: `nxn+1:nx`). Must be provided together with `n_inds`.
-* `shared_A`: If `true`, `A` is the same for all sigma points, i.e., independent of ``x^n``. The prediction step then evaluates `A` and the matrix products that contain `A` once per time step instead of once per sigma point, which reduces the computational cost without changing the result. The default is `true` when `A` is an array and `false` when `A` is a function. Set `shared_A = true` when `A` is a function `A(xn, u, p, t)` that depends on `u`, `p` and `t` only. The function is then called with the mean of ``x^n`` as first argument, and the result is incorrect if the function depends on this argument. Must not be `true` when `dynamics` is a [`LinearizedDynamics`](@ref).
+* `shared_A`: If `true`, `A` is the same for all sigma points, i.e., independent of ``x^n``. The prediction step then evaluates `A` and the matrix products that contain `A` once per time step instead of once per sigma point, which reduces the computational cost without changing the result. The default is `true` when `A` is a matrix or a three-dimensional array (time-varying matrix), and `false` when `A` is a function. Set `shared_A = true` when `A` is a function `A(xn, u, p, t)` that depends on `u`, `p` and `t` only. The function is then called with the mean of ``x^n`` as first argument, and the result is incorrect if the function depends on this argument. Must not be `true` when `dynamics` is a [`LinearizedDynamics`](@ref).
 """
 mutable struct MUKF{IPD,IPM,DT,MMT,AT,CLT,R1T,D0T,XNT,XT,RT,TS,PARAMS,WP,NT,SPC,SPC2,PRED_C,CORR_C,NINDS,LINDS,LSM,SHA} <:
                AbstractKalmanFilter
@@ -233,7 +233,7 @@ function MUKF{IPD,IPM}(;
     names = default_names(length(d0.μ), nu, ny, "MUKF"),
     n_inds = nothing,
     l_inds = nothing,
-    shared_A::Bool = A isa AbstractArray,
+    shared_A::Bool = A isa Union{AbstractMatrix, AbstractArray{<:Any, 3}},
 ) where {IPD,IPM}
 
     if dynamics isa LinearizedDynamics
@@ -597,7 +597,7 @@ function predict!(
 
     if f.shared_A isa Val{true}
         # A_i = A for all sigma points, the products A*μl and A*L are thus common to all Yi
-        A = convert(eltype(G_matrices), get_mat(f.A, sp[1], u, p, t))
+        A = get_mat(f.A, sp[1], u, p, t)
         Aμl = A * μl
         AL = A * L
         for i in eachindex(Y, sp)
@@ -640,7 +640,8 @@ function predict!(
 
     if f.shared_A isa Val{true}
         # The weighted average of A_i is A and Cov[A_i Γ^(1/2)] = 0
-        P_analytic = A * Γ_curr * A'
+        G = convert(eltype(G_matrices), A) # Same type as in the general case below
+        P_analytic = G * Γ_curr * G'
     else
         # Compute weighted average of G matrices for analytic term
         G_avg = zero(G_matrices[1])
