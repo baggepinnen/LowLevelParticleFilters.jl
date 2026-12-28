@@ -49,6 +49,14 @@ distance(U, W) = opnorm((I - Matrix(qr(U).Q)*Matrix(qr(U).Q)')*Matrix(qr(W).Q))
 
     @test_throws DimensionMismatch nonlinear_directions(A, V[1:5, :], 0.1)
     @test_throws ArgumentError nonlinear_directions(A, V, 0.1; order = 0)
+    @test_throws ArgumentError nonlinear_directions(A, zeros(6, 0), 0.1; order = 2)
+    @test_throws ArgumentError nonlinear_directions(A, [V V], 0.1)
+    @test_throws ArgumentError nonlinear_directions(A, zeros(6, 1), 0.1; order = 2)
+    for order in 1:2
+        W32 = nonlinear_directions(Float32.(A), Float32.(V), 0.1f0; order)
+        @test eltype(W32) == Float32
+        @test distance(Float64.(W32), nonlinear_directions(A, V, 0.1; order)) < 1e-3
+    end
 end
 
 const R = SMatrix{6,6}(Diagonal(SA[1e-3, 1e-3, 1e-3, 1e-2, 1e-2, 1e-2])) + 1e-4*ones(SMatrix{6,6})
@@ -73,6 +81,14 @@ const us = [SA[1.0*(-1)^i] for i in 1:10]
     @test size(est(F, xs, us, R; tol = 0).V, 2) == 6
     @test size(est(F, xs, us, R; nxn = 3).V, 2) == 3
     @test est(F, xs, us, fill(R, 10); t = zeros(10)).λ ≈ e.λ
+    @test est(F, [view(Vector(x), 1:6) for x in xs], us, Matrix(R)).λ ≈ e.λ
+    @test est((xp, x, u, p, t) -> (xp .= F(x, u, p, t); nothing), xs, us, R).λ ≈ e.λ
+    # The nonlinear direction depends on time
+    h(x, u, p, t) = [x[1] + sin(t == 1 ? x[1] : x[2]), x[2]]
+    x2 = [zeros(2), zeros(2)]
+    @test abs.(normalize(vec(est(h, x2, us[1:2], I(2); t = [1, 1]).V))) ≈ [1, 0] atol = 1e-6
+    @test abs.(normalize(vec(est(h, x2, us[1:2], I(2); t = [2, 2]).V))) ≈ [0, 1] atol = 1e-6
+    @test size(est(h, x2, us[1:2], I(2); t = [1, 2]).V, 2) == 2
 
     # The significance is invariant to a change of coordinates, and the directions are transformed correspondingly
     S = Diagonal(SA[1.0, 10, 0.1, 5, 1, 100])
@@ -96,6 +112,37 @@ const us = [SA[1.0*(-1)^i] for i in 1:10]
     @test size(e.V) == (3, 1)
     @test e.V ./ e.V[1] ≈ [1, 0, 2]
 
+    # Variation that is small, but larger than the rounding errors of Float32
+    J32 = [Float32[1+1f-4*a 0; 0 1+1f-4*b] for a in (-1, 1) for b in (-1, 1)]
+    e = estimate_nonlinear_directions(J32, Matrix(1f0I, 2, 2))
+    @test eltype(e.V) == eltype(e.λ) == Float32
+    @test e.neglected[1] ≈ 0.5 atol = 0.01
+    # The result is not affected by additional state variables without variation, by the order of samples of different
+    # types, or by the scaling
+    e = estimate_nonlinear_directions([cat(J, Matrix(1f0I, 30, 30); dims = (1, 2)) for J in J32], Matrix(1f0I, 32, 32))
+    @test e.neglected[1] ≈ 0.5 atol = 0.01
+    Jm = [Matrix(1f0I, 2, 2), Matrix((1 + 1e-8)*I, 2, 2)]
+    for J in (Jm, reverse(Jm))
+        @test estimate_nonlinear_directions(J, Matrix(1f0I, 2, 2)).neglected[1] ≈ 0.5
+    end
+    for a in (1f-15, 1f15)
+        e = estimate_nonlinear_directions([a*J for J in J32], Matrix(1f0I, 2, 2))
+        @test e.neglected[1] ≈ 0.5 atol = 0.01
+    end
+    @test estimate_nonlinear_directions([1f19*I(2), -1f19*I(2)], Matrix(1f0I, 2, 2); P = Matrix(1f0I, 2, 2)).neglected[1] ≈ 0.5
+    # Predicted covariance with a large condition number, and a singular one
+    J1 = Float32[1 0; 1 1f-4]
+    @test all(isfinite, estimate_nonlinear_directions([J1, -J1], Matrix(1f0I, 2, 2)).λ)
+    @test all(isfinite, estimate_nonlinear_directions(repeat([J1, -J1], 250), Matrix(1f0I, 2, 2)).λ)
+    @test_throws "singular" estimate_nonlinear_directions([ones(2, 2), -ones(2, 2)], Matrix(1.0I, 2, 2))
+    # Fewer rows than state variables
+    @test length(estimate_nonlinear_directions([[1.0 0 0], [2.0 0 0]], Matrix(1.0I, 3, 3)).λ) == 3
+
+    @test_throws ArgumentError est(F, xs, us, R; N = 0)
+    @test_throws ArgumentError est(F, xs[1:0], us[1:0], R)
+    @test_throws ArgumentError estimate_nonlinear_directions([Js, Js], [-Matrix(1.0I, 3, 3), Matrix(3.0I, 3, 3)]; P = I(2))
+    @test_throws "symmetric" estimate_nonlinear_directions([[1.0 0; 0 1], [2.0 0; 0 1]], [1.0 0; 4 1])
+    @test_throws DimensionMismatch estimate_nonlinear_directions([Js[1], ones(2, 2)], Matrix(1.0I, 3, 3))
     @test_throws ArgumentError estimate_nonlinear_directions(Js[1:1], Matrix(1.0I, 3, 3))
     @test_throws ArgumentError estimate_nonlinear_directions(Js, Matrix(1.0I, 3, 3); nxn = 4)
     @test_throws DimensionMismatch estimate_nonlinear_directions(Js, Matrix(1.0I, 2, 2))
@@ -139,6 +186,24 @@ end
         s = forward_trajectory(DirectionalMUKF(; V = Vi, common...), u, y)
         @test s.xt ≈ sol.xt rtol = 0.02
         @test s.ll ≈ sol.ll rtol = 1e-3
+    end
+
+    # Covariance after one prediction, compared to Monte Carlo sampling and to a filter with directions that do not enter nonlinearly
+    x0 = xs[1]
+    R0 = 4R
+    L = cholesky(R0).L
+    rng = Xoshiro(3)
+    Xp = [F(x0 + L*randn(rng, SVector{6}), u0, nothing, 0) for _ in 1:200_000]
+    Σ = cov(Xp)
+    function covariance_error(V)
+        kf = DirectionalMUKF(; common..., V, R1 = 1e-12*SMatrix{6,6}(1.0I), d0 = SimpleMvNormal(x0, R0), weight_params = MerweParams(α = 1.0, β = 0.0, κ = 1.0))
+        predict!(kf, u0)
+        norm(covariance(kf) - Σ)/norm(Σ)
+    end
+    W = estimate_nonlinear_directions(F, [x0], [u0], R0; nxn = 2, rng).V
+    wrong = nullspace((R0*W)')[:, 1:2]
+    for Vi in (nonlinear_directions(A, V, Ts), W)
+        @test covariance_error(Vi) < covariance_error(wrong)/3
     end
 end
 end
