@@ -49,7 +49,7 @@ Cache for prediction step arrays in MUKF to avoid allocations.
 
 # Fields:
 - `Y`: Vector of full state vectors [xn; xl] per sigma point
-- `G_matrices`: Vector of G matrices [An; Al] per sigma point
+- `G_matrices`: Vector of G matrices [An; Al] per sigma point, not used when `shared_A = true`
 - `xp`: Temporary vector for in-place dynamics function
 """
 struct MUKFPredictCache{Y_VEC, G_MAT, XP}
@@ -128,7 +128,7 @@ function assemble_state(f, xn, xl)
 end
 
 """
-    MUKF(; dynamics, nl_measurement_model::RBMeasurementModel, A, Cl, R1, d0, nxn, nu, ny, Ts=1.0, p=NullParameters(), weight_params=TrivialParams(), names=default_names(length(d0.μ), nu, ny, "MUKF"))
+    MUKF(; dynamics, nl_measurement_model::RBMeasurementModel, A, Cl, R1, d0, nxn, nu, ny, Ts=1.0, p=NullParameters(), weight_params=TrivialParams(), names=default_names(length(d0.μ), nu, ny, "MUKF"), shared_A = A isa AbstractArray)
 
 Marginalized Unscented Kalman Filter for mixed linear/nonlinear state-space models.
 
@@ -169,8 +169,9 @@ where ``x^n`` is the nonlinear substate and ``x^l`` is the linear substate. This
 * `names`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering solutions.
 * `n_inds`: Optional index vector for nonlinear state elements in full state vector (default: `1:nxn`). Allows arbitrary state ordering.
 * `l_inds`: Optional index vector for linear state elements in full state vector (default: `nxn+1:nx`). Must be provided together with `n_inds`.
-  """
-mutable struct MUKF{IPD,IPM,DT,MMT,AT,CLT,R1T,D0T,XNT,XT,RT,TS,PARAMS,WP,NT,SPC,SPC2,PRED_C,CORR_C,NINDS,LINDS,LSM} <:
+* `shared_A`: If `true`, `A` is the same for all sigma points, i.e., independent of ``x^n``. The prediction step then evaluates `A` and the matrix products that contain `A` once per time step instead of once per sigma point, which reduces the computational cost without changing the result. The default is `true` when `A` is an array and `false` when `A` is a function. Set `shared_A = true` when `A` is a function `A(xn, u, p, t)` that depends on `u`, `p` and `t` only. The function is then called with the mean of ``x^n`` as first argument, and the result is incorrect if the function depends on this argument. Must not be `true` when `dynamics` is a [`LinearizedDynamics`](@ref).
+"""
+mutable struct MUKF{IPD,IPM,DT,MMT,AT,CLT,R1T,D0T,XNT,XT,RT,TS,PARAMS,WP,NT,SPC,SPC2,PRED_C,CORR_C,NINDS,LINDS,LSM,SHA} <:
                AbstractKalmanFilter
 
     # Model functions and parameters
@@ -213,6 +214,7 @@ mutable struct MUKF{IPD,IPM,DT,MMT,AT,CLT,R1T,D0T,XNT,XT,RT,TS,PARAMS,WP,NT,SPC,
     p::PARAMS
     weight_params::WP
     names::NT
+    shared_A::SHA             # Val(true) if A is independent of xn, and thus equal for all sigma points, otherwise Val(false)
 end
 
 function MUKF{IPD,IPM}(;
@@ -231,11 +233,13 @@ function MUKF{IPD,IPM}(;
     names = default_names(length(d0.μ), nu, ny, "MUKF"),
     n_inds = nothing,
     l_inds = nothing,
+    shared_A::Bool = A isa AbstractArray,
 ) where {IPD,IPM}
 
     if dynamics isa LinearizedDynamics
         A === nothing || throw(ArgumentError("The argument A must be omitted when the dynamics is a LinearizedDynamics, the filter computes the Jacobian with respect to the linear substate."))
         IPD && throw(ArgumentError("LinearizedDynamics requires out-of-place dynamics."))
+        shared_A && throw(ArgumentError("shared_A = true cannot be combined with LinearizedDynamics, the Jacobian with respect to the linear substate is computed for each sigma point."))
     else
         A === nothing && throw(ArgumentError("The argument A is required unless the dynamics is a LinearizedDynamics."))
     end
@@ -373,6 +377,7 @@ function MUKF{IPD,IPM}(;
         typeof(n_inds),
         typeof(l_inds),
         typeof(linear_state_mapping),
+        Val{shared_A},
     }(
         dynamics,
         nl_measurement_model,
@@ -397,6 +402,7 @@ function MUKF{IPD,IPM}(;
         p,
         weight_params,
         names,
+        Val(shared_A),
     )
 
 end
@@ -539,6 +545,20 @@ function blockdiag(A::AbstractMatrix, B::AbstractMatrix)
     return C
 end
 
+"""
+    uncoupled_dynamics(f::MUKF, xn, u, p, t)
+
+Evaluate the part `[dn; dl]` of the dynamics that does not depend on the linear substate. For in-place dynamics, the returned array is a cache that is overwritten by the next call.
+"""
+uncoupled_dynamics(f::MUKF{false}, xn, u, p, t) = f.dynamics(xn, u, p, t)
+
+function uncoupled_dynamics(f::MUKF{true}, xn, u, p, t)
+    xp = f.predict_cache.xp
+    xp .= 0
+    f.dynamics(xp, xn, u, p, t)
+    xp
+end
+
 # --- MUT-based predict and correct functions ---
 
 function predict!(
@@ -574,9 +594,16 @@ function predict!(
     # Use cached arrays (no allocations!)
     Y = f.predict_cache.Y
     G_matrices = f.predict_cache.G_matrices
-    xp = f.predict_cache.xp
 
-    if f.dynamics isa LinearizedDynamics
+    if f.shared_A isa Val{true}
+        # A_i = A for all sigma points, the products A*μl and A*L are thus common to all Yi
+        A = convert(eltype(G_matrices), get_mat(f.A, sp[1], u, p, t))
+        Aμl = A * μl
+        AL = A * L
+        for i in eachindex(Y, sp)
+            Y[i] = uncoupled_dynamics(f, sp[i], u, p, t) .+ Aμl .+ AL * (sp[i] .- μn)
+        end
+    elseif f.dynamics isa LinearizedDynamics
         # Linearize the full-state dynamics with respect to xl around the conditional mean νB,
         # such that Yi = d_i + A_i*νB equals the dynamics evaluated at [sp[i]; νB]
         for i in eachindex(Y, sp, G_matrices)
@@ -584,34 +611,15 @@ function predict!(
             x_i = assemble_state(f, sp[i], νB)
             Y[i], G_matrices[i] = linearize_dynamics(f.dynamics, x_i, νB, f.linear_state_mapping, u, p, t)
         end
-    elseif IPD
-        # In-place dynamics
-        @inbounds for i in eachindex(sp)
-            # Get state-dependent matrix A = [An; Al]
-            A_i = get_mat(f.A, sp[i], u, p, t)
-            G_matrices[i] = A_i
-
-            # Conditional mean of xl given xn=sp[i]
-            νB = μl .+ L * (sp[i] .- μn)
-
-            # Get full dynamics (user's function returns state in their chosen order)
-            xp .= 0
-            f.dynamics(xp, sp[i], u, p, t)
-
-            # Add coupling: x' = d(xn, u) + A*xl
-            Y[i] = xp .+ A_i * νB
-        end
     else
-        # Out-of-place dynamics
         for i in eachindex(Y, sp, G_matrices)
             # Get state-dependent matrix A = [An; Al]
             A_i = get_mat(f.A, sp[i], u, p, t)
             G_matrices[i] = A_i
+            # Conditional mean of xl given xn=sp[i]
             νB = μl .+ L * (sp[i] .- μn)
-            # Get full dynamics (user's function returns state in their chosen order)
-            xp_full = f.dynamics(sp[i], u, p, t)
             # Add coupling: x' = d(xn, u) + A*xl
-            Y[i] = xp_full .+ A_i * νB
+            Y[i] = uncoupled_dynamics(f, sp[i], u, p, t) .+ A_i * νB
         end
     end
 
@@ -630,20 +638,25 @@ function predict!(
         P_spread = P_spread .+ w .* (δ * δ')
     end
 
-    # Compute weighted average of G matrices for analytic term
-    G_avg = zero(G_matrices[1])
-    @inbounds for i in eachindex(G_matrices)
-        w = i == 1 ? W.wm : W.wmi
-        G_avg = G_avg .+ w .* G_matrices[i]
-    end
+    if f.shared_A isa Val{true}
+        # The weighted average of A_i is A and Cov[A_i Γ^(1/2)] = 0
+        P_analytic = A * Γ_curr * A'
+    else
+        # Compute weighted average of G matrices for analytic term
+        G_avg = zero(G_matrices[1])
+        @inbounds for i in eachindex(G_matrices)
+            w = i == 1 ? W.wm : W.wmi
+            G_avg = G_avg .+ w .* G_matrices[i]
+        end
 
-    # Analytic MUT term E[G Γ G'] = Ḡ Γ Ḡ' + Cov[G Γ^(1/2)], where the covariance is approximated
-    # with the same weights as the spread covariance
-    P_analytic = G_avg * Γ_curr * G_avg'
-    @inbounds for i in eachindex(G_matrices)
-        w = i == 1 ? W.wc : W.wci
-        δG = G_matrices[i] .- G_avg
-        P_analytic = P_analytic .+ w .* (δG * Γ_curr * δG')
+        # Analytic MUT term E[G Γ G'] = Ḡ Γ Ḡ' + Cov[G Γ^(1/2)], where the covariance is approximated
+        # with the same weights as the spread covariance
+        P_analytic = G_avg * Γ_curr * G_avg'
+        @inbounds for i in eachindex(G_matrices)
+            w = i == 1 ? W.wc : W.wci
+            δG = G_matrices[i] .- G_avg
+            P_analytic = P_analytic .+ w .* (δG * Γ_curr * δG')
+        end
     end
 
     # Full predicted covariance (includes process noise)
