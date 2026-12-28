@@ -51,15 +51,11 @@ function (f::PartiallyLinearDynamics)(x, u, p, t, w)
     f.Bw === nothing ? x⁺ : x⁺ .+ get_mat(f.Bw, x, u, p, t)*w
 end
 
-# Dynamics that are represented by PartiallyLinearDynamics together with the directions V, where both are computed once per
-# time step from u, p, t. The methods below are extended for such dynamics, see the extension for SeeToDee
-provides_directions(dynamics) = false
-# The PartiallyLinearDynamics and V at one time step
-function evaluate_dynamics end
-default_Ts(dynamics) = 1.0
-check_dynamics(dynamics, AUGD, nw, Ts) = nothing
-
-_uses_jacobian(dynamics) = !(dynamics isa PartiallyLinearDynamics || provides_directions(dynamics))
+# Integrators that provide PartiallyLinearDynamics together with the directions V, where both are computed once per time step
+# from u, p, t. The functions below are extended for such integrators, see the extension for SeeToDee
+integrator_Ts(dynamics) = nothing # The sample interval of the integrator
+function check_integrator end
+function evaluate_integrator end  # The PartiallyLinearDynamics and V at one time step
 
 """
     DirectionalMUKF(; dynamics, V, measurement_model, R1, d0, nu, Ts = 1.0, p = NullParameters(), weight_params = TrivialParams(), Ajac = nothing, names)
@@ -183,7 +179,7 @@ function DirectionalMUKF{IPD,AUGD}(;
     R1,
     d0,
     nu::Int,
-    Ts = default_Ts(dynamics),
+    Ts = something(integrator_Ts(dynamics), 1.0),
     p = NullParameters(),
     weight_params = TrivialParams(),
     Ajac = nothing,
@@ -202,14 +198,16 @@ function DirectionalMUKF{IPD,AUGD}(;
         nw = 0
         dynamics isa PartiallyLinearDynamics && dynamics.Bw !== nothing && throw(ArgumentError("A PartiallyLinearDynamics with a noise input matrix Bw requires augmented dynamics, DirectionalMUKF{false,true}(...)."))
     end
-    if provides_directions(dynamics)
+    is_integrator = integrator_Ts(dynamics) !== nothing
+    uses_jacobian = !(is_integrator || dynamics isa PartiallyLinearDynamics)
+    if is_integrator
         V === nothing || throw(ArgumentError("The argument V must be omitted for dynamics of type $(nameof(typeof(dynamics))), which provide the directions."))
         IPD && throw(ArgumentError("Dynamics of type $(nameof(typeof(dynamics))) are out-of-place."))
-        check_dynamics(dynamics, AUGD, nw, Ts)
+        check_integrator(dynamics, AUGD, nw, Ts)
     elseif V === nothing
         throw(ArgumentError("The keyword argument V is required for dynamics of type $(typeof(dynamics))."))
     end
-    if !_uses_jacobian(dynamics)
+    if !uses_jacobian
         Ajac === nothing || throw(ArgumentError("The argument Ajac must be omitted for dynamics of type $(nameof(typeof(dynamics)))."))
     elseif Ajac === nothing && !AUGD
         f = _oop(Val(IPD), dynamics, nx)
@@ -232,7 +230,7 @@ function DirectionalMUKF{IPD,AUGD}(;
     w0 = nothing
     if AUGD
         w0 = x isa SVector ? zero(SVector{nw,eltype(x)}) : zeros(eltype(x), nw)
-        if Ajac === nothing && _uses_jacobian(dynamics)
+        if Ajac === nothing && uses_jacobian
             Ajac = _augmented_jacobian(_oop(Val(IPD), dynamics, nx), w0)
         end
     end
@@ -478,7 +476,7 @@ function correct!(kf::AbstractKalmanFilter, model::DirectionalMeasurementModel, 
 end
 
 function _dynamics_and_directions(kf::DirectionalMUKF{IPD,AUGD}, x, u, p, t) where {IPD,AUGD}
-    provides_directions(kf.dynamics) && return evaluate_dynamics(kf.dynamics, Val(AUGD), u, p, t)
+    integrator_Ts(kf.dynamics) === nothing || return evaluate_integrator(kf.dynamics, Val(AUGD), u, p, t)
     _oop(Val(IPD), kf.dynamics, kf.nx), get_mat(kf.V, x, u, p, t)
 end
 

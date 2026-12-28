@@ -30,6 +30,9 @@ same(a, b) = isapprox(a.ll, b.ll) && all(splat(isapprox), zip(a.x, b.x)) && all(
     Vd = SeeToDee.partially_linear_form(integ, u[1], nothing, 0.0).V
     ref = DirectionalMUKF(; dynamics = (x, u, p, t) -> integ(x, u, nothing, t), V = Vd, R1, Ts, args...)
     @test same(sol, forward_trajectory(ref, u, y))
+    # Without the optional function c
+    nc = method(φ, A, B, V, Ts)
+    @test same(forward_trajectory(DirectionalMUKF(; dynamics = nc, R1, args...), u, y), forward_trajectory(DirectionalMUKF(; dynamics = (x, u, p, t) -> nc(x, u, nothing, t), V = Vd, R1, Ts, args...), u, y))
     # Matrices given as functions of the parameters
     fun = method(φ, (u, p, t) -> p*A, B, V, Ts; c)
     @test same(sol, forward_trajectory(DirectionalMUKF(; dynamics = fun, R1, p = 1.0, args...), u, y))
@@ -50,7 +53,7 @@ same(a, b) = isapprox(a.ll, b.ll) && all(splat(isapprox), zip(a.x, b.x)) && all(
         @test same(forward_trajectory(kfw, u, y), forward_trajectory(refw, u, y))
         @test simulate(kfw, u)[1] isa AbstractVector
         @test_throws ArgumentError DirectionalMUKF(; dynamics = integw, R1, args...)
-        @test_throws ArgumentError DirectionalMUKF{false,true}(; dynamics = integw, R1, args...)
+        @test_throws "dimension" DirectionalMUKF{false,true}(; dynamics = integw, R1, args...)
         step!(kf) = (correct!(kf, u[1], y[1]); predict!(kf, u[1]); nothing)
         measure(kf) = (step!(kf); @allocated step!(kf))
         @test measure(kfw) == measure(kf) == 0
