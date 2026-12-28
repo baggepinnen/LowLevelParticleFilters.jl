@@ -612,6 +612,7 @@ out = zeros(2, 10000)
     @info "testing UKF"
     include("test_ukf.jl")
     include("test_ukf_augmented_static.jl")
+    include("test_static_allocations.jl")
 end
 
 @testset "DAE UKF" begin

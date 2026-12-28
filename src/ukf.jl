@@ -469,25 +469,26 @@ dynamics(kf::AbstractUnscentedKalmanFilter) = kf.dynamics
 """
     predict!(ukf::UnscentedKalmanFilter, u, p = parameters(ukf), t::Real = index(ukf) * ukf.Ts; R1 = get_mat(ukf.R1, ukf.x, u, p, t), reject, mean, cov, dynamics)
 
-The prediction step for an [`UnscentedKalmanFilter`](@ref) allows the user to override, `R1` and any of the functions, reject, mean, cov, dynamics`.
+The prediction step for an [`UnscentedKalmanFilter`](@ref) allows the user to override `R1` and any of the functions `reject`, `mean`, `cov` and `dynamics`.
 
 # Arguments:
 - `u`: The input
 - `p`: The parameters
 - `t`: The current time
-- `R1`: The dynamics noise covariance matrix, or a function that returns the covariance matrix.
+- `R1`: The dynamics noise covariance matrix.
 - `reject`: A function that takes a sigma point and returns `true` if it should be rejected.
 - `mean`: The function that computes the mean of the state sigma points.
 - `cov`: The function that computes the covariance of the state sigma points.
+- `dynamics`: The dynamics function. It must have the same form (in-place or out-of-place, with or without the noise argument `w`) as the dynamics function of the filter.
 """
 function predict!(ukf::UnscentedKalmanFilter{IPD,IPM,AUGD,AUGM}, u, p = parameters(ukf), t::Real = index(ukf)*ukf.Ts;
-        R1 = get_mat(ukf.R1, ukf.x, u, p, t), reject = ukf.reject, mean::MF = ukf.state_mean, cov::CF = ukf.state_cov, dynamics = ukf.dynamics) where {IPD,IPM,AUGD,AUGM,MF,CF}
-    (; dynamics,x,R,weight_params) = ukf
+        R1 = get_mat(ukf.R1, ukf.x, u, p, t), reject = ukf.reject, mean::MF = ukf.state_mean, cov::CF = ukf.state_cov, dynamics::DF = ukf.dynamics) where {IPD,IPM,AUGD,AUGM,MF,CF,DF} # The type parameters force specialization on arguments that are subtypes of Function
+    (; weight_params) = ukf
     sigma_point_cache = ukf.predict_sigma_point_cache
     xsd = sigma_point_cache.x1
     # xtyped = eltype(xsd)(x)
     sigmapoints_p!(ukf, R1)
-    propagate_sigmapoints_p!(ukf, u, p, t, R1)
+    propagate_sigmapoints_p!(ukf, dynamics, u, p, t, R1)
     if reject !== nothing
         for i = 2:length(xsd)
             if reject(xsd[i])
@@ -537,8 +538,8 @@ Mean and covariance of `[x; w]`, where `x` has covariance `R` and `w` is zero-me
 end
 augmented_moments(x, R, Q, _) = [x; 0*Q[:, 1]], cat(R, Q, dims=(1,2))
 
-function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{true,<:Any,true}, u, p, t, R1)
-    (; dynamics, x) = ukf
+function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{true,<:Any,true}, dynamics::DF, u, p, t, R1) where DF
+    (; x) = ukf
     sigma_point_cache = ukf.predict_sigma_point_cache
     xsd,xsd0 = sigma_point_cache.x1, sigma_point_cache.x0
     for i in eachindex(xsd)
@@ -547,8 +548,8 @@ function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{true,<:Any,true}, u
     end
 end
 
-function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{false,<:Any,true}, u, p, t, R1)
-    (; dynamics, x) = ukf
+function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{false,<:Any,true}, dynamics::DF, u, p, t, R1) where DF
+    (; x) = ukf
     sigma_point_cache = ukf.predict_sigma_point_cache
     xsd,xsd0 = sigma_point_cache.x1, sigma_point_cache.x0
     if dynamics isa BatchedFunction
@@ -561,8 +562,7 @@ function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{false,<:Any,true}, 
     end
 end
 
-function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{true,<:Any,false}, u, p, t, R1)
-    (; dynamics, x) = ukf
+function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{true,<:Any,false}, dynamics::DF, u, p, t, R1) where DF
     sigma_point_cache = ukf.predict_sigma_point_cache
     xsd,xsd0 = sigma_point_cache.x1, sigma_point_cache.x0
     xp = similar(xsd[1])
@@ -573,8 +573,7 @@ function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{true,<:Any,false}, 
     end
 end
 
-function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{false,<:Any,false}, u, p, t, R1)
-    (; dynamics) = ukf
+function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{false,<:Any,false}, dynamics::DF, u, p, t, R1) where DF
     sigma_point_cache = ukf.predict_sigma_point_cache
     xsd,xsd0 = sigma_point_cache.x1, sigma_point_cache.x0
     dynamics isa BatchedFunction && return _evaluate_batch!(xsd, dynamics, _sigma_point_matrix(xsd0), u, p, t)
