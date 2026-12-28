@@ -26,14 +26,14 @@ The discretization method determines whether the number of directions is preserv
 
 | Method | Order | Directions of the discrete-time dynamics |
 |--------|-------|------------|
-| `SeeToDee.ForwardEuler` | 1 | ``V`` |
+| `SeeToDee.ForwardEuler`, one step per sample | 1 | ``V`` |
 | `SeeToDee.ExponentialEuler` | 1 | ``V`` |
 | `SeeToDee.StrangSplitting` | 2 | ``\exp(A T_s/2)^T V``, the same number as in ``V`` |
 | `SeeToDee.Rk4` and other methods with several stages or steps | | More directions than in ``V``, in general |
 
-`ExponentialEuler` and `StrangSplitting` integrate the linear part exactly, and can be passed directly to the filter, which obtains the directions and the matrices of the discrete-time dynamics from the integrator.
+`ExponentialEuler` and `StrangSplitting` integrate the linear part exactly if the matrices and the function ``c`` are constant during the sample interval, and can be passed directly to the filter, which obtains the directions and the matrices of the discrete-time dynamics from the integrator.
 
-Other methods can be used with approximate directions: pass the integrator together with the matrix `V` of the continuous-time dynamics. The part of the uncertainty that is not represented by the sigma points is then propagated using the Jacobian of the discrete-time dynamics, as in an [`ExtendedKalmanFilter`](@ref).
+Other methods can be used with approximate directions: pass the integrator together with the matrix `V` of the continuous-time dynamics. The part of the uncertainty that is not represented by the sigma points is then propagated using the Jacobian of the discrete-time dynamics, as in an [`ExtendedKalmanFilter`](@ref). This is preferable if the error of the integrators above is significant for the chosen sample interval, e.g., for weakly damped systems with stiff nonlinear springs.
 
 The example below compares the methods for two masses connected by a nonlinear spring, where one of the masses is subject to friction. The state dimension is 4, and the nonlinear functions depend on the relative position and one velocity.
 ```@example directional_discretization

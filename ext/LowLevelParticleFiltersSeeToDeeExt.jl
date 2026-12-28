@@ -8,7 +8,7 @@ LLPF.default_Ts(integ::AbstractPartiallyLinearIntegrator) = integ.Ts
 
 function LLPF.check_dynamics(integ::AbstractPartiallyLinearIntegrator, AUGD, nw, Ts)
     (; Bw, W) = integ.model
-    Ts ≈ integ.Ts || throw(ArgumentError("The sample interval of the filter, $Ts, must be equal to that of the integrator, $(integ.Ts)."))
+    isapprox(Ts, integ.Ts; rtol = 1e-6) || throw(ArgumentError("The sample interval of the filter, $Ts, must be equal to that of the integrator, $(integ.Ts)."))
     has_noise_input = !(Bw === W === nothing)
     if AUGD
         has_noise_input || throw(ArgumentError("Augmented dynamics require an integrator with a noise input, provide Bw or W when creating the integrator."))
@@ -30,8 +30,10 @@ function LLPF.evaluate_dynamics(integ::AbstractPartiallyLinearIntegrator, ::Val{
 end
 
 function LLPF.evaluate_dynamics(integ::AbstractPartiallyLinearIntegrator, ::Val{true}, u, p, t)
-    (; A, B, c, Bw, V, d) = F = partially_linear_form(integ, u, p, t)
-    W = F.W === nothing ? zero(Bw'V) : F.W
+    (; A, B, c, Bw, V, W, d) = partially_linear_form(integ, u, p, t)
+    if W === nothing # The noise does not enter the nonlinear function
+        return LLPF.PartiallyLinearDynamics(A, B, (x, u, p, t, w) -> d(V'x), _offset(c); Bw), [V; zero(Bw'V)]
+    end
     LLPF.PartiallyLinearDynamics(A, B, (x, u, p, t, w) -> d(V'x + W'w), _offset(c); Bw), [V; W]
 end
 
