@@ -51,8 +51,9 @@ nu = 3   # Control inputs: [Fx, Fy, Fz] (thrust forces)
 ny = 6   # Measurements: [x, y, z, vx, vy, vz] (GPS + velocity)
 
 # Physical constants
-g = 9.81    # Gravity (m/s²)
-Ts = 0.02   # Sample time
+# Constants for performance, since they are used in the dynamics
+const g = 9.81    # Gravity (m/s²)
+const Ts = 0.02   # Sample time
 
 nothing # hide
 ```
@@ -328,18 +329,16 @@ function quadrotor_dynamics_ukf(x_full, u, p, t)
 end
 
 discrete_dynamics_ukf = SeeToDee.Rk4(quadrotor_dynamics_ukf, Ts)
-measurement_ukf(x, u, p, t) = SA[x[4], x[5], x[6], x[1], x[2], x[3]]  # [x,y,z,vx,vy,vz]
+C_full = SMatrix{6, 8}([@SMatrix(zeros(3, 3)) SMatrix{3, 3}(1.0I) @SMatrix(zeros(3, 2)); SMatrix{3, 3}(1.0I) @SMatrix(zeros(3, 5))]) # [x,y,z,vx,vy,vz]
+mm_linear = LinearMeasurementModel(C_full, 0, R2) # The measurement is linear, no sigma points are required for the measurement update
 
 R1_ukf = Diagonal([0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.0001, 0.000001])
-R2_ukf = R2
 
 ukf = UnscentedKalmanFilter(
     discrete_dynamics_ukf,
-    measurement_ukf,
+    mm_linear,
     R1_ukf,
-    R2_ukf,
     MvNormal(x0_full, R0_full);
-    ny = ny,
     nu = nu,
     Ts = Ts,
     names = SignalNames(names, "UKF"),
@@ -486,6 +485,88 @@ The Jacobian is computed with ForwardDiff for each sigma point and time step, wh
 
 ### Repartitioning the state
 The variables that give rise to the quadratic term can be moved to the nonlinear substate. With ``x^n = [v_x, v_y, v_z, \theta, \varphi]`` and ``x^l = [x, y, z]``, ``A_n = 0`` and ``A`` is constant, the exact discrete-time model is affine in ``x^l``, and the RK4 method can be used without approximation. The number of sigma points increases from 7 to 11, which is still fewer than the 17 sigma points of the UKF. The keyword arguments `n_inds` and `l_inds` of [`MUKF`](@ref) allow the order of the state variables to be kept unchanged. When the MUKF is constructed with `dynamics = LinearizedDynamics(discrete_dynamics_ukf)`, `nxn = 5`, `n_inds = [1, 2, 3, 7, 8]` and `l_inds = [4, 5, 6]`, together with a measurement model and `Cl` for this partitioning, the linearization is exact, since the RK4 step is affine in the position.
+
+### [Splitting method and combined directions](@id mukf_splitting)
+The number of sigma points can be reduced further by combining two independent modifications: a second-order discretization with a simple nonlinear part, which can be used also with the UKF, and a filter in which the nonlinear substate may consist of linear combinations of state variables.
+
+#### Splitting method
+Consider the splitting method that applies half of the thrust and gravity impulse, the exact solution of the differential equation ``\dot v = -\varphi v |v|`` for the drag, and the second half of the impulse,
+```math
+\begin{aligned}
+\tilde v_k &= v_k + \frac{T_s}{2} (\theta F - g e_z) \\
+v_{k+1} &= \tilde v_k + \delta(\tilde v_k, \varphi) + \frac{T_s}{2} (\theta F - g e_z), \quad \delta(\tilde v, \varphi) = -\frac{T_s \varphi \tilde v |\tilde v|}{1 + T_s \varphi |\tilde v|} \\
+p_{k+1} &= p_k + \frac{T_s}{2} (v_k + v_{k+1})
+\end{aligned}
+```
+where the operations in ``\delta`` are elementwise. The method is of second order, and the only nonlinear function is ``\delta``, the velocity increment caused by the drag. The model has the form ``x_{k+1} = A(u_k) x_k + c + B d(x_k, u_k)``, where ``d = \delta``, and is represented by a [`PartiallyLinearDynamics`](@ref). This object is callable as a function of the full state, and can thus be used with the UKF:
+
+```@example mukfparam
+function drag_increment(x, u, p, t)
+    v_half = x[SA[1, 2, 3]] + Ts/2 * (x[7]*u - SA[0, 0, g]) # Velocity after the first half of the impulse
+    φ = x[8]
+    @. -Ts*φ*v_half*abs(v_half) / (1 + Ts*φ*abs(v_half))
+end
+
+A_splitting(x, u, p, t) = SA[
+    1 0 0 0 0 0 Ts*u[1] 0
+    0 1 0 0 0 0 Ts*u[2] 0
+    0 0 1 0 0 0 Ts*u[3] 0
+    Ts 0 0 1 0 0 Ts^2/2*u[1] 0
+    0 Ts 0 0 1 0 Ts^2/2*u[2] 0
+    0 0 Ts 0 0 1 Ts^2/2*u[3] 0
+    0 0 0 0 0 0 1 0
+    0 0 0 0 0 0 0 1
+]
+c_splitting = SA[0, 0, -g*Ts, 0, 0, -g*Ts^2/2, 0, 0]
+B_splitting = [SMatrix{3, 3}(1.0I); Ts/2 * SMatrix{3, 3}(1.0I); @SMatrix(zeros(2, 3))]
+splitting_dynamics = PartiallyLinearDynamics(A_splitting, B_splitting, drag_increment, c_splitting)
+
+function print_rmse(name, sol)
+    x_est = reduce(hcat, sol.xt)'
+    m_est = 1.0 ./ x_est[:, 7]
+    Cd_est = x_est[:, 8] ./ x_est[:, 7]
+    rmse(a, b) = sqrt(mean((a[transient:end] - b[transient:end]).^2))
+    println("$name - Mass RMSE: $(round(rmse(m_true, m_est), digits=4)) kg")
+    println("$name - Drag RMSE: $(round(rmse(Cd_true, Cd_est), digits=6)) kg/m")
+end
+
+ukf_splitting = UnscentedKalmanFilter(splitting_dynamics, mm_linear, R1, d0; nu, Ts, names = SignalNames(names, "UKF"))
+print_rmse("UKF with splitting method", forward_trajectory(ukf_splitting, u, y))
+```
+
+#### Combined directions
+The function ``\delta`` depends on ``v`` and ``\theta`` through the sum ``v + \frac{T_s}{2} F \theta`` only. The dynamics are thus nonlinear in four directions: the three components of this sum, and ``\varphi``, i.e., ``x^n = [v + \frac{T_s}{2} F \theta; \varphi]`` and `nxn = 4`. No partitioning of the state variables has this property, since both ``v`` and ``\theta`` influence the nonlinearity. The [`DirectionalMUKF`](@ref) accepts directions that are linear combinations of state variables, as columns of a matrix ``V`` of size `nx × nxn` such that ``x^n = V^T x``, here a function of the input ``F``:
+
+```@example mukfparam
+# Directions v + Ts/2*F*θ (three components) and φ
+V_splitting(x, u, p, t) = SA[
+    1 0 0 0
+    0 1 0 0
+    0 0 1 0
+    0 0 0 0
+    0 0 0 0
+    0 0 0 0
+    Ts/2*u[1] Ts/2*u[2] Ts/2*u[3] 0
+    0 0 0 1
+]
+
+mukf_splitting = DirectionalMUKF(;
+    dynamics = splitting_dynamics,
+    V = V_splitting,
+    measurement_model = mm_linear,
+    R1,
+    d0,
+    nu,
+    Ts,
+    names,
+)
+
+print_rmse("DirectionalMUKF with splitting method", forward_trajectory(mukf_splitting, u, y))
+```
+
+The two filters use the same discrete-time model and measurement update, and their accuracy is similar. The `DirectionalMUKF` uses 9 sigma points instead of 17, and only evaluates ``d``, rather than the complete dynamics, at each sigma point.
+
+The `DirectionalMUKF` assumes that the matrix ``A`` is independent of ``x^n``, and uses the same matrix for all sigma points. This is an assumption of the filter and not a property of the splitting method. The assumption is satisfied here, since the matrix of the model above depends on the input only. In contrast, the `MUKF` evaluates ``A(x^n)`` at each sigma point, which is required for the first model of this tutorial, where ``A`` contains the drag.
 
 ### Discretizations that do not preserve the structure
 The forward Euler method with several steps per sample interval, the Heun method and other Runge-Kutta methods applied to the full state, as well as implicit methods, evaluate ``d`` or ``A`` at values of ``x^n`` that depend on ``x^l``, and the resulting discrete-time models are not affine in ``x^l`` when ``A_n \neq 0``. Similarly, treating ``A_n(x^n) x^l`` as an input that is held constant over the sample interval and integrating the nonlinear substate with an accurate integrator results in a model that is not affine in ``x^l``, unless the integrator step is linearized with respect to this input as described above.

@@ -219,6 +219,9 @@ reconstruct_measurement_model(mm::EKFMeasurementModel{IPM}, R2, T, nx) where IPM
 reconstruct_measurement_model(mm::IEKFMeasurementModel{IPM}, R2, T, nx) where IPM =
     IEKFMeasurementModel{T,IPM}(mm.measurement, R2; nx, ny = mm.ny, Cjac = _user_jacobian(mm.Cjac), R12 = mm.R12, step = mm.step, maxiters = mm.maxiters, epsilon = mm.epsilon)
 
+reconstruct_measurement_model(mm::DirectionalMeasurementModel{IPM}, R2, T, nx) where IPM =
+    DirectionalMeasurementModel{IPM}(mm.measurement, R2; ny = mm.ny, V = mm.V, Cjac = _user_jacobian(mm.Cjac), weight_params = mm.weight_params)
+
 reconstruct_measurement_model(mm::LinearMeasurementModel, R2, T, nx) =
     LinearMeasurementModel(mm.C, mm.D, R2; ny = mm.ny, R12 = mm.R12)
 

@@ -129,6 +129,7 @@ end
 
 function (kfm::MeasurementOop)(x,u,p,t)
     kf = kfm.kf
+    kf isa DirectionalMUKF && return sample_measurement(kf, x, u, p, t; noise = false)
     mfun = measurement(kf)
     if kf isa UnscentedKalmanFilter{<:Any,true, <:Any, true} # augmented inplace
         y = zeros(eltype(x), kf.ny)

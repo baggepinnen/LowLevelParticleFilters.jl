@@ -17,6 +17,73 @@ where the integer `supersample` determines the number of RK4 steps that is taken
     - The performance is often dictated by the disturbances acting on the system.
     - State-estimation enjoys feedback from measurements that corrects for slight errors due to integration.
 
+### Discretization for the DirectionalMUKF
+The number of sigma points of a [`DirectionalMUKF`](@ref) is determined by the number of directions of the state space that enter the *discrete-time* dynamics nonlinearly. Consider continuous-time dynamics where the state enters nonlinearly only through ``z = V^T x``,
+```math
+\dot x = A x + c(u, p, t) + B φ(V^T x, u, p, t)
+```
+The discretization method determines whether the number of directions is preserved:
+
+| Method | Order | Directions of the discrete-time dynamics |
+|--------|-------|------------|
+| `SeeToDee.ForwardEuler`, one step per sample | 1 | ``V`` |
+| `SeeToDee.ExponentialEuler` | 1 | ``V`` |
+| `SeeToDee.StrangSplitting` | 2 | ``\exp(A T_s/2)^T V``, the same number as in ``V`` |
+| `SeeToDee.Rk4` and other methods with several stages or steps | 4 for `Rk4` | More directions than in ``V``, in general. For small ``T_s``, approximated by [`nonlinear_directions`](@ref) |
+
+`ExponentialEuler` and `StrangSplitting` integrate the linear part exactly if the matrices and the function ``c`` are constant during the sample interval, and can be passed directly to the filter, which obtains the directions and the matrices of the discrete-time dynamics from the integrator.
+
+Other methods can be used with approximate directions: pass the integrator together with the matrix `nonlinear_directions(A, V, Ts)`, computed by [`nonlinear_directions`](@ref). The default is ``\exp(A T_s/2)^T V``, which has the same number of columns as ``V``. The matrix ``V`` of the continuous-time dynamics is a less accurate choice, since it does not take into account how the state changes during the sample interval. The keyword argument `order` adds further directions, and [`estimate_nonlinear_directions`](@ref) quantifies the significance of each direction, e.g., to verify that the approximation is sufficient for a given sample interval.
+
+The part of the uncertainty that is not represented by the sigma points is propagated using the Jacobian of the discrete-time dynamics, as in an [`ExtendedKalmanFilter`](@ref). Such methods are preferable if the error of `ExponentialEuler` and `StrangSplitting` is significant for the chosen sample interval, e.g., for weakly damped systems with stiff nonlinear springs.
+
+The example below compares the methods for two masses connected by a nonlinear spring, where one of the masses is subject to friction. The state dimension is 4, and the nonlinear functions depend on the relative position and one velocity.
+```@example directional_discretization
+using LowLevelParticleFilters, SeeToDee, StaticArrays, LinearAlgebra, Random, Statistics
+using LowLevelParticleFilters: SimpleMvNormal
+Random.seed!(0)
+
+A  = SA[0.0 0 1 0; 0 0 0 1; -2 2 -0.1 0; 2 -2 0 -0.1]
+B  = SA[0.0 0; 0 0; -1 0; 1 -1]
+V  = SA[1.0 0; -1 0; 0 0; 0 1]
+φ(z, u, p, t) = SA[10z[1]^3, 2tanh(5z[2])]
+c(u, p, t) = SA[0, 0, u[1], 0]
+dynamics(x, u, p, t) = A*x + c(u, p, t) + B*φ(V'x, u, p, t)
+
+Ts = 0.1
+R1 = SMatrix{4,4}(Diagonal(SA[1e-5, 1e-5, 0.1, 0.1]))
+d0 = SimpleMvNormal(@SVector(zeros(4)), SMatrix{4,4}(0.1I))
+measurement_model = LinearMeasurementModel(SA[1.0 0 0 0], 0, SA[0.01;;])
+common = (; measurement_model, R1, d0, nu = 1)
+rk4 = SeeToDee.Rk4(dynamics, Ts)
+
+filters = (
+    UKF_Rk4                  = UnscentedKalmanFilter(rk4, measurement_model, R1, d0; nu = 1, ny = 1, Ts),
+    EKF_Rk4                  = ExtendedKalmanFilter(rk4, measurement_model, R1, d0; nu = 1, ny = 1, Ts),
+    Directional_Strang       = DirectionalMUKF(; dynamics = SeeToDee.StrangSplitting(φ, A, B, V, Ts; c), common...),
+    Directional_ExpEuler     = DirectionalMUKF(; dynamics = SeeToDee.ExponentialEuler(φ, A, B, V, Ts; c), common...),
+    Directional_ForwardEuler = DirectionalMUKF(; dynamics = SeeToDee.ForwardEuler(dynamics, Ts), V, Ts, common...),
+    Directional_Rk4          = DirectionalMUKF(; dynamics = rk4, V = nonlinear_directions(A, V, Ts), Ts, common...),
+)
+
+# Data from a simulation with a small step size
+accurate = UnscentedKalmanFilter(SeeToDee.Rk4(dynamics, Ts; supersample = 20), measurement_model, R1, d0; nu = 1, ny = 1, Ts)
+u = [SA[3sign(sin(0.05k))] for k in 1:5000]
+x, _, y = simulate(accurate, u)
+
+map(filters) do kf
+    sol = forward_trajectory(kf, u, y)
+    (rmse = sqrt(mean(sum(abs2, a - b) for (a, b) in zip(sol.xt, x))), loglik = sol.ll)
+end
+```
+
+The significance of the directions is estimated from the solution of one of the filters. The value `neglected[r]` is the part of the nonlinearity that is not represented by the `r` most significant directions, for the dynamics discretized by `Rk4`.
+```@example directional_discretization
+sol = forward_trajectory(filters.EKF_Rk4, u, y)
+(; λ, neglected) = estimate_nonlinear_directions(sol)
+(; λ, neglected)
+```
+
 ## Linear systems
 A linear system on the form 
 ```math

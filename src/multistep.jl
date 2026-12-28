@@ -64,7 +64,7 @@ end
 _zero_noise(R::AbstractMatrix) = 0*R[:, 1]
 _zero_noise(R) = throw(ArgumentError("Multi-step prediction with augmented noise inputs requires the noise covariance to be a matrix, got $(typeof(R))."))
 
-multistep_unsupported(f) = throw(ArgumentError("Multi-step prediction errors are not supported for filters of type $(nameof(typeof(f))). Supported filters are KalmanFilter, SqKalmanFilter, ExtendedKalmanFilter, SqExtendedKalmanFilter, IteratedExtendedKalmanFilter, UnscentedKalmanFilter, EnsembleKalmanFilter and MUKF with out-of-place dynamics."))
+multistep_unsupported(f) = throw(ArgumentError("Multi-step prediction errors are not supported for filters of type $(nameof(typeof(f))). Supported filters are KalmanFilter, SqKalmanFilter, ExtendedKalmanFilter, SqExtendedKalmanFilter, IteratedExtendedKalmanFilter, UnscentedKalmanFilter, EnsembleKalmanFilter, DirectionalMUKF and MUKF with out-of-place dynamics."))
 
 noisefree_dynamics(f) = multistep_unsupported(f)
 noisefree_measurement(f) = multistep_unsupported(f)
@@ -83,7 +83,7 @@ function noisefree_dynamics(f::UnscentedKalmanFilter{IPD,<:Any,AUGD}) where {IPD
     w0 = AUGD ? zero(f.predict_sigma_point_cache.x0[1][length(f.x)+1:end]) : nothing
     NoiseFreeDynamics{IPD}(f.dynamics, w0)
 end
-function noisefree_measurement(f::UnscentedKalmanFilter)
+function noisefree_measurement(f::Union{UnscentedKalmanFilter, DirectionalMUKF})
     mm = f.measurement_model
     if mm isa UKFMeasurementModel{<:Any, true}
         e0 = zero(mm.cache.x0[1][length(f.x)+1:end])
@@ -92,7 +92,7 @@ function noisefree_measurement(f::UnscentedKalmanFilter)
     end
     NoiseFreeMeasurement{isinplace(mm)}(measurement(mm), e0, f.ny)
 end
-innovation_function(f::UnscentedKalmanFilter) = f.measurement_model isa UKFMeasurementModel ? f.measurement_model.innovation : -
+innovation_function(f::Union{UnscentedKalmanFilter, DirectionalMUKF}) = f.measurement_model isa UKFMeasurementModel ? f.measurement_model.innovation : -
 
 function noisefree_dynamics(f::EnsembleKalmanFilter{AUGD}) where AUGD
     NoiseFreeDynamics{false}(f.dynamics, AUGD ? _zero_noise(f.R1) : nothing)
@@ -103,6 +103,8 @@ end
 
 noisefree_dynamics(f::MUKF{false}) = NoiseFreeDynamics{false}(dynamics(f))
 noisefree_measurement(f::MUKF{false}) = NoiseFreeMeasurement{false}(measurement(f), nothing, f.ny)
+
+noisefree_dynamics(f::DirectionalMUKF{IPD}) where IPD = NoiseFreeDynamics{IPD}(f.dynamics, f.w0)
 
 """
     acc = multistep_fold(op, acc, f, u, y, p, h)
@@ -166,7 +168,7 @@ With `h = 1`, the prediction errors coincide with those computed by [`LowLevelPa
 
 The sum of squares of `res` is not a log-likelihood, since the prediction errors of overlapping horizons are correlated. Noise covariances should thus not be estimated using this criterion, use, e.g., [`loglik`](@ref) or [`autotune_covariances`](@ref) with fixed model parameters for that purpose. The computational cost is approximately `h` evaluations of the dynamics and measurement functions per time step in addition to the cost of filtering.
 
-Supported filters are `KalmanFilter`, `SqKalmanFilter`, `ExtendedKalmanFilter`, `SqExtendedKalmanFilter`, `IteratedExtendedKalmanFilter`, `UnscentedKalmanFilter` (including augmented dynamics and measurement models), `EnsembleKalmanFilter` (the result is random since the filter is stochastic) and `MUKF` with out-of-place dynamics. Missing measurements are handled as described in [`LowLevelParticleFilters.ismissing_measurement`](@ref). As for the other cost functions, the element type of the initial state distribution `d0` must be able to represent the element type of the parameters when, e.g., ForwardDiff is used to compute gradients.
+Supported filters are `KalmanFilter`, `SqKalmanFilter`, `ExtendedKalmanFilter`, `SqExtendedKalmanFilter`, `IteratedExtendedKalmanFilter`, `UnscentedKalmanFilter` (including augmented dynamics and measurement models), `EnsembleKalmanFilter` (the result is random since the filter is stochastic), [`DirectionalMUKF`](@ref) and `MUKF` with out-of-place dynamics. Missing measurements are handled as described in [`LowLevelParticleFilters.ismissing_measurement`](@ref). As for the other cost functions, the element type of the initial state distribution `d0` must be able to represent the element type of the parameters when, e.g., ForwardDiff is used to compute gradients.
 
 See also [`LowLevelParticleFilters.multistep_sse`](@ref).
 """

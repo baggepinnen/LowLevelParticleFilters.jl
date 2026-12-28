@@ -10,7 +10,7 @@ y_i = Δ_i \\operatorname{round}\\big(z_i / Δ_i\\big), \\quad z = h(x, u, p, t)
 ```
 where the output `z` before quantization, including its noise, is described by the measurement
 model `inner`, a [`LinearMeasurementModel`](@ref), [`EKFMeasurementModel`](@ref) or
-[`UKFMeasurementModel`](@ref). A measurement `y_i` states that `z_i` lies in the band
+[`UKFMeasurementModel`](@ref), or a [`DirectionalMeasurementModel`](@ref). A measurement `y_i` states that `z_i` lies in the band
 `band(y_i, Δ_i) = (lo, hi)`, by default `(y_i - Δ_i/2, y_i + Δ_i/2)`.
 
 The correction step processes the outputs one at a time. For each output, the predicted mean and
@@ -72,8 +72,8 @@ end
 default_quantization_band(y, Δ) = (y - Δ/2, y + Δ/2)
 
 function QuantizedMeasurementModel(inner::AbstractMeasurementModel, Δ; band = default_quantization_band)
-    inner isa Union{LinearMeasurementModel, EKFMeasurementModel, UKFMeasurementModel} ||
-        throw(ArgumentError("The inner measurement model of a QuantizedMeasurementModel must be a LinearMeasurementModel, EKFMeasurementModel or UKFMeasurementModel, got $(nameof(typeof(inner)))."))
+    inner isa Union{LinearMeasurementModel, EKFMeasurementModel, UKFMeasurementModel, DirectionalMeasurementModel} ||
+        throw(ArgumentError("The inner measurement model of a QuantizedMeasurementModel must be a LinearMeasurementModel, EKFMeasurementModel, UKFMeasurementModel or DirectionalMeasurementModel, got $(nameof(typeof(inner)))."))
     hasproperty(inner, :R12) && inner.R12 !== nothing &&
         throw(ArgumentError("A cross-covariance R12 between the dynamics and measurement noise is not supported by QuantizedMeasurementModel."))
     R2 = inner.R2
@@ -88,6 +88,7 @@ end
 isinplace(model::QuantizedMeasurementModel) = isinplace(model.inner)
 has_oop(model::QuantizedMeasurementModel) = !isinplace(model.inner)
 measurement(model::QuantizedMeasurementModel) = measurement(model.inner)
+_sample_measurement(model::QuantizedMeasurementModel, args...) = _sample_measurement(model.inner, args...)
 
 quantization_step(Δ::Number, i) = Δ
 quantization_step(Δ, i) = Δ[i]

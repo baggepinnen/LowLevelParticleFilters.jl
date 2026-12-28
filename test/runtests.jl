@@ -738,6 +738,17 @@ end
     include("test_mukf.jl")
 end
 
+@testset "directional mukf" begin
+    @info "Testing directional mukf"
+    include("test_directional_mukf.jl")
+    include("test_directional_seetodee.jl")
+end
+
+@testset "nonlinear directions" begin
+    @info "Testing nonlinear directions"
+    include("test_nonlinear_directions.jl")
+end
+
 @testset "uikf" begin
     @info "Testing mukf"
     include("test_uikf.jl")
