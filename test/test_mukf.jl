@@ -367,11 +367,7 @@ end
         @allocations forward_trajectory(mukf, u, y)
     end
 
-    if get(ENV, "CI", nothing) == "true"
-        @test a <= 400 # Mysteriously higher on CI
-    else
-        @test a <= 19*1.10 # was 19 on julia v1.12
-    end
+    @test a <= 19*1.10 # was 19 on julia v1.12
 
     sol_kf = forward_trajectory(kf_full, u, y)
 
@@ -538,6 +534,21 @@ end
     @test abs(θ_mukf[end] - θ_true) < 0.01
     @test maximum(abs, θ_mukf[T_d÷2:end] - θ_ukf[T_d÷2:end]) < 1e-5
     @test sol_mukf_d.ll ≈ sol_ukf_d.ll rtol=1e-3
+
+    predict_allocations(f, u) = (predict!(f, u); @allocated predict!(f, u))
+    @test predict_allocations(mukf_d, u_d[1]) == 0
+end
+
+@testset "Assembly of the full state from the substates" begin
+    n_inds, l_inds, x = [2, 4], [5, 1, 3], collect(1.0:5.0)
+    for (vec, mat) in ((Vector, Matrix), (SVector{5}, SMatrix{5,5}))
+        d0 = LowLevelParticleFilters.SimpleMvNormal(vec(x), mat(1.0I(5)))
+        mm = RBMeasurementModel((xn, u, p, t) -> xn[1:1], [1.0;;], 1)
+        f = MUKF(; dynamics = (xn, u, p, t) -> vec(zeros(5)), nl_measurement_model = mm, A = zeros(5, 3), Cl = zeros(1, 3), R1 = mat(1.0I(5)), d0, nxn = 2, nu = 0, ny = 1, n_inds, l_inds)
+        xf = LowLevelParticleFilters.assemble_state(f, f.xn, f.xl)
+        @test xf == x
+        @test typeof(xf) == typeof(f.x)
+    end
 end
 
 @testset "MUKF with a large linear substate" begin
@@ -742,13 +753,13 @@ end
             shared = compare_shared_cl(MUKF, d_sh, mm_s, Cl, static; weight_params)
             @test shared.x isa SVector
             @test shared.R isa SMatrix
-            # With --check-bounds=yes, the assembly of the full state allocates for both values of shared_Cl
-            allowed = Base.JLOptions().check_bounds == 1 ?
-                correct_allocations(mukf_cl(MUKF, d_sh, mm_s, Cl, static; weight_params, shared_Cl = false), u_sh[1], y_sh[1]) : 0
-            @test correct_allocations(shared, u_sh[1], y_sh[1]) <= allowed
+            general = mukf_cl(MUKF, d_sh, mm_s, Cl, static; weight_params, shared_Cl = false)
+            @test correct_allocations(shared, u_sh[1], y_sh[1]) == 0
+            @test correct_allocations(general, u_sh[1], y_sh[1]) == 0
         end
         # Custom state ordering
-        compare_shared_cl(MUKF, d_sh, mm_s, Cs, static; weight_params, n_inds = [2, 4], l_inds = [5, 1, 3])
+        reordered = compare_shared_cl(MUKF, d_sh, mm_s, Cs, static; weight_params, n_inds = [2, 4], l_inds = [5, 1, 3])
+        @test correct_allocations(reordered, u_sh[1], y_sh[1]) == 0
     end
 
     @testset "Dynamic arrays" begin
