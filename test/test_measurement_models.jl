@@ -1,5 +1,5 @@
 using LowLevelParticleFilters
-using Test, Random, LinearAlgebra, Statistics, Test
+using Test, Random, LinearAlgebra, Statistics, Test, StaticArrays
 Random.seed!(0)
 
 
@@ -103,4 +103,32 @@ end
     sol_ekf_mm = forward_trajectory(ekf_mm, u, y)
 
     @test sol_kf.x ≈ sol_ekf_mm.x
+end
+@testset "LinearMeasurementModel, conditional distribution" begin
+    # The posterior equals the distribution of x conditioned on y = C*x + D*u + e, where R12 is the cross-covariance of x and e
+    R = SA[2.0 0.3 0.1; 0.3 1.0 -0.2; 0.1 -0.2 0.5]
+    C = SA[1.0 0.5 0.0; 0.0 1.0 -1.0]
+    D = SA[0.3; 0.1;;]
+    R2 = SA[0.2 0.05; 0.05 0.3]
+    x0, u, y = SA[1.0, -1.0, 0.5], SA[0.7], SA[0.4, 0.2]
+    for R12 in (nothing, SA[0.05 0.0; 0.02 -0.03; 0.0 0.01]), array in (identity, Array)
+        kf = KalmanFilter(array(SMatrix{3,3}(1.0I)), array(zeros(SMatrix{3,1})), array(C), 0, array(R), array(R2), LowLevelParticleFilters.SimpleMvNormal(array(x0), array(R)))
+        mm = LinearMeasurementModel(array(C), array(D), array(R2); R12 = R12 === nothing ? nothing : array(R12))
+        M = R12 === nothing ? zeros(3, 2) : R12
+        Pxy = R*C' + M
+        S = C*R*C' + C*M + M'C' + R2
+        e = y - C*x0 - D*u
+        res = correct!(kf, mm, array(u), array(y))
+        @test res.S ≈ S
+        @test res.e ≈ e
+        @test res.K ≈ Pxy/S
+        @test res.ll ≈ -(e'*(S\e) + logdet(S) + 2log(2π))/2
+        @test kf.x ≈ x0 + Pxy*(S\e)
+        @test kf.R ≈ R - Pxy*(S\Pxy')
+        @test kf.R == kf.R'
+    end
+    # The innovation covariance is exactly symmetric also when R12 is provided
+    I2 = SA[1.0 0.0; 0.0 1.0]
+    kf = KalmanFilter(I2, zeros(SMatrix{2,1}), I2, 0, I2, I2, LowLevelParticleFilters.SimpleMvNormal(SA[0.0, 0.0], SA[1.0 0.1; 0.1 1.0]))
+    @test issymmetric(correct!(kf, LinearMeasurementModel(I2, 0, I2; R12 = SA[0.0 0.01; 0.04 0.0]), SA[0.0], SA[0.0, 0.0]).S)
 end
