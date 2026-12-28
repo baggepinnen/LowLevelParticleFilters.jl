@@ -681,3 +681,100 @@ end
     f_full(x, u, p, t) = d_sh(x[SA[1, 2]], u, p, t) + As * x[SA[3, 4, 5]]
     @test_throws ArgumentError MUKF(; kwargs..., dynamics = LinearizedDynamics(f_full), shared_A = true)
 end
+
+@testset "MUKF with Cl independent of xn" begin
+    # The products with Cl are evaluated once per measurement update when Cl does not depend on xn, the result must be
+    # equal to that obtained when the products are evaluated for each sigma point
+    nxn_sh, nxl_sh, ny_sh, nu_sh = 2, 3, 2, 1
+    nx_sh = nxn_sh + nxl_sh
+    rng = Random.Xoshiro(1)
+    A0 = 0.3 .* randn(rng, nx_sh, nxl_sh)
+    C0 = randn(rng, ny_sh, nxl_sh)
+    D0 = randn(rng, ny_sh, nxl_sh)
+    Σ0 = let M = randn(rng, nx_sh, nx_sh); M * M' + I end # The conditional mean of xl depends on xn
+    T_sh = 30
+    u_sh = [SVector{nu_sh}(randn(rng, nu_sh)) for _ in 1:T_sh]
+    y_sh = [SVector{ny_sh}(randn(rng, ny_sh)) for _ in 1:T_sh]
+
+    d_sh(xn, u, p, t) = SA[sin(xn[1]) + u[1], cos(xn[2]), xn[1] * xn[2], u[1], 0.1 * xn[1]^2]
+    d_dyn(xn, u, p, t) = Vector(d_sh(xn, u, p, t))
+    g_sh(xn, u, p, t) = SA[xn[1]^2, xn[2]]
+    g_dyn(xn, u, p, t) = Vector(g_sh(xn, u, p, t))
+    g_ip(y, xn, u, p, t) = (y .= g_sh(xn, u, p, t))
+    static(x::AbstractVector) = SVector{length(x)}(x)
+    static(x::AbstractMatrix) = SMatrix{size(x)...}(x)
+
+    function mukf_cl(F, dynamics, mm, Cl, arr; kwargs...)
+        F(; dynamics, nl_measurement_model = mm, A = arr(A0), Cl, R1 = arr(0.01I(nx_sh)),
+            d0 = LowLevelParticleFilters.SimpleMvNormal(arr(ones(nx_sh)), arr(Σ0)),
+            nxn = nxn_sh, nu = nu_sh, ny = ny_sh, p = 0.2, kwargs...)
+    end
+
+    function compare_shared_cl(args...; kwargs...)
+        reference = mukf_cl(args...; shared_Cl = false, kwargs...)
+        shared = mukf_cl(args...; shared_Cl = true, kwargs...)
+        sol_ref = forward_trajectory(reference, u_sh, y_sh)
+        sol_shared = forward_trajectory(shared, u_sh, y_sh)
+        @test sol_shared.ll ≈ sol_ref.ll rtol=1e-9
+        @test sol_shared.e ≈ sol_ref.e rtol=1e-9
+        @test sol_shared.xt ≈ sol_ref.xt rtol=1e-9
+        @test sol_shared.Rt ≈ sol_ref.Rt rtol=1e-9
+        @test typeof(shared.x) == typeof(reference.x)
+        @test typeof(shared.R) == typeof(reference.R)
+        shared
+    end
+
+    function correct_allocations(f, u, y)
+        correct!(f, u, y)
+        @allocated correct!(f, u, y)
+    end
+
+    Cs, Ds = static(C0), static(D0)
+    Cfun(xn, u, p, t) = Cs + p * (u[1] + 0.01t) * Ds
+    Cfun_dyn(xn, u, p, t) = Matrix(Cfun(xn, u, p, t))
+    C3 = cat((C0 .+ 0.01k .* D0 for k in 1:T_sh)...; dims = 3)
+    mm_s = RBMeasurementModel(g_sh, static(0.1I(ny_sh)), ny_sh)
+    mm_d = RBMeasurementModel(g_dyn, Matrix(0.1I(ny_sh)), ny_sh)
+    mm_ip = RBMeasurementModel{true}(g_ip, Matrix(0.1I(ny_sh)), ny_sh)
+
+    @testset "$(nameof(typeof(weight_params)))" for weight_params in (TrivialParams(), MerweParams(α = 1.0, β = 2.0), WikiParams(α = 1.0, β = 0.0, κ = 3.0))
+        for Cl in (Cs, Cfun)
+            shared = compare_shared_cl(MUKF, d_sh, mm_s, Cl, static; weight_params)
+            @test shared.x isa SVector
+            @test shared.R isa SMatrix
+            # With --check-bounds=yes, the assembly of the full state allocates for both values of shared_Cl
+            allowed = Base.JLOptions().check_bounds == 1 ?
+                correct_allocations(mukf_cl(MUKF, d_sh, mm_s, Cl, static; weight_params, shared_Cl = false), u_sh[1], y_sh[1]) : 0
+            @test correct_allocations(shared, u_sh[1], y_sh[1]) <= allowed
+        end
+        # Custom state ordering
+        compare_shared_cl(MUKF, d_sh, mm_s, Cs, static; weight_params, n_inds = [2, 4], l_inds = [5, 1, 3])
+    end
+
+    @testset "Dynamic arrays" begin
+        for Cl in (C0, Cfun_dyn, C3)
+            compare_shared_cl(MUKF, d_dyn, mm_d, Cl, Array)
+            compare_shared_cl(MUKF{false,true}, d_dyn, mm_ip, Cl, Array)
+        end
+    end
+
+    # Cl of a type that differs from the types of the state and the covariance
+    @test compare_shared_cl(MUKF, d_sh, mm_s, C0, static).x isa SVector
+
+    # Default value of shared_Cl, and number of evaluations of Cl
+    @test mukf_cl(MUKF, d_sh, mm_s, Cs, static).shared_Cl === Val(true)
+    @test mukf_cl(MUKF, d_sh, mm_s, C3, static).shared_Cl === Val(true)
+    @test mukf_cl(MUKF, d_sh, mm_s, Cfun, static).shared_Cl === Val(false)
+    counter = Ref(0)
+    Ccount(xn, u, p, t) = (counter[] += 1; Cfun(xn, u, p, t))
+    for (shared_Cl, evaluations) in ((true, 1), (false, 2nxn_sh + 1))
+        f = mukf_cl(MUKF, d_sh, mm_s, Ccount, static; shared_Cl)
+        counter[] = 0
+        correct!(f, u_sh[1], y_sh[1])
+        @test counter[] == evaluations
+    end
+
+    # Cl may be shared also when the dynamics is linearized for each sigma point
+    f_full(x, u, p, t) = d_sh(x[SA[1, 2]], u, p, t) + static(A0) * x[SA[3, 4, 5]]
+    compare_shared_cl(MUKF, LinearizedDynamics(f_full), mm_s, Cs, static; A = nothing)
+end
