@@ -116,12 +116,31 @@ function linearize_dynamics(ld::LinearizedDynamics, x, xl, Ml, u, p, t)
 end
 
 """
-    assemble_state(f::MUKF, xn, xl)
+    state_permutation(n_inds, l_inds)
 
-Assemble the full state from the nonlinear substate `xn` and the linear substate `xl`, according to the indices `f.n_inds` and `f.l_inds`.
+Index vector `perm` such that `[xn; xl][perm]` is the full state. Returns `nothing` if the index vectors are not static arrays.
 """
-function assemble_state(f, xn, xl)
-    x = similar(f.x, promote_type(eltype(xn), eltype(xl)))
+function state_permutation(n_inds::SVector, l_inds::SVector)
+    inds = [n_inds; l_inds]
+    SVector(ntuple(Val(length(inds))) do i
+        k = 0
+        for j in eachindex(inds)
+            k = ifelse(inds[j] == i, j, k)
+        end
+        k
+    end)
+end
+state_permutation(n_inds, l_inds) = nothing
+
+"""
+    assemble_state(f::MUKF, prototype, perm, xn, xl)
+
+Assemble the full state from the nonlinear substate `xn` and the linear substate `xl`, according to the indices `f.n_inds` and `f.l_inds`. The array type of the result is that of `prototype`, and `perm` is the result of [`state_permutation`](@ref).
+"""
+assemble_state(f, ::SVector, perm::SVector, xn::SVector, xl::SVector) = [xn; xl][perm] # A mutable temporary would be allocated on the heap when bounds checks are enabled
+
+function assemble_state(f, prototype, perm, xn, xl)
+    x = similar(prototype, promote_type(eltype(xn), eltype(xl)))
     x[f.n_inds] = xn
     x[f.l_inds] = xl
     x isa MVector ? SVector(x) : x
@@ -624,9 +643,10 @@ function predict!(
     elseif f.dynamics isa LinearizedDynamics
         # Linearize the full-state dynamics with respect to xl around the conditional mean νB,
         # such that Yi = d_i + A_i*νB equals the dynamics evaluated at [sp[i]; νB]
+        perm = state_permutation(f.n_inds, f.l_inds)
         for i in eachindex(Y, sp, G_matrices)
             νB = μl .+ L * (sp[i] .- μn)
-            x_i = assemble_state(f, sp[i], νB)
+            x_i = assemble_state(f, f.x, perm, sp[i], νB)
             Y[i], G_matrices[i] = linearize_dynamics(f.dynamics, x_i, νB, f.linear_state_mapping, u, p, t)
         end
     else
@@ -738,6 +758,7 @@ function correct!(
         Cl = get_mat(f.Cl, sp[1], u, p, t) # Cl_i = Cl for all sigma points
     end
 
+    perm = state_permutation(f.n_inds, f.l_inds)
     @inbounds for i in eachindex(sp, Y_meas, X_full, Cl_matrices)
         νB = μl .+ L * (sp[i] .- μn)
 
@@ -752,10 +773,7 @@ function correct!(
         # Store full state vector for cross-covariance
         # Need to construct rather than mutate for SVectors
         if X_full[i] isa StaticArray
-            x_temp = similar(X_full[i])
-            x_temp[f.n_inds] = sp[i]
-            x_temp[f.l_inds] = νB
-            X_full[i] = x_temp
+            X_full[i] = assemble_state(f, X_full[i], perm, sp[i], νB)
         else
             X_full[i][f.n_inds] .= sp[i]
             X_full[i][f.l_inds] .= νB
