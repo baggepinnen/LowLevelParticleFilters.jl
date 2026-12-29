@@ -65,6 +65,19 @@ end
     @test kf.R ≈ 0.81R1
 end
 
+@testset "Keyword arguments of the UnscentedKalmanFilter" begin
+    f(x, u, p, t, w) = 0.9x .+ u[1] .+ w
+    ukf(args...; kwargs...) = UnscentedKalmanFilter{false,false,true,false}(f, args..., d0; nu = 1, ny = 2, kwargs...)
+    mm = LinearMeasurementModel(SA[1.0 0; 0 1], 0, R2)
+    @test_throws MethodError ukf(measurement, R1, R2; unknown = 1)
+    @test_throws MethodError ukf(mm, R1; unknown = 1)
+    @test_throws ArgumentError ukf(mm, R1; nx = 3)
+    kf = ukf(measurement, (x, u, p, t) -> R1, R2; nw = 2, nx = 2, R1x = 0.1R1, innovation = (y, yh) -> 2(y - yh))
+    @test kf.nw == 2
+    @test kf.R1x == 0.1R1
+    @test kf.innovation(2, 1) == 2
+end
+
 # The compilation time is large if a generated dynamics function is compiled also for a form that the filter does not use
 const noise_inputs = Int[]
 @generated recording_dynamics(x, u, p, t, w...) = (push!(noise_inputs, length(w)); :(0.9x + sin.(x) + w[1]))
