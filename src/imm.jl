@@ -161,7 +161,7 @@ end
 
 The correct step of the IMM filter corrects each model with the measurements `y` and control input `u`. The mixing probabilities `imm.μ` are updated based on the likelihood of each model given the measurements and the transition probability matrix `P`.
 
-The returned tuple consists of the sum of the log-likelihood of all models, the vector of individual log-likelihoods and an array of the rest of the return values from the correct step of each model.
+The returned tuple consists of the log-likelihood `ll` of the measurement, the vector `lls` of log-likelihoods of the individual models, and an array of the rest of the return values from the correct step of each model. `ll` is the log-likelihood of the mixture, `log(sum(exp.(lls) .* μp))`, where `μp = P'μ` are the predicted mode probabilities.
 
 If the measurement `y` is missing (see [`LowLevelParticleFilters.ismissing_measurement`](@ref)), the correction of the individual models is skipped and the mode probabilities are propagated by the transition probability matrix only.
 """
@@ -243,8 +243,8 @@ This differs slightly from the udpate step of other filters, where at the end of
 - `interact`: Whether or not to run the interaction step.
 
 # Returns
-The same three-tuple as [`correct!(imm::IMM, ...)`](@ref): the sum of model
-log-likelihoods, the vector of individual model log-likelihoods, and an
+The same three-tuple as `correct!(imm::IMM, ...)`: the log-likelihood of the
+mixture of models, the vector of individual model log-likelihoods, and an
 array of the remaining return values from each model's `correct!`.
 """
 function update!(imm::IMM, u, y, args::Vararg{Any,N}; correct_kwargs = (;), predict_kwargs = (;), interact = imm.interact) where N
