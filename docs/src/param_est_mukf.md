@@ -535,6 +535,9 @@ print_rmse("UKF with splitting method", forward_trajectory(ukf_splitting, u, y))
 ```
 
 #### Combined directions
+!!! warning "Experimental"
+    The [`DirectionalMUKF`](@ref) is currently considered experimental and its user interface may change in the future without respecting semantic versioning.
+
 The function ``\delta`` depends on ``v`` and ``\theta`` through the sum ``v + \frac{T_s}{2} F \theta`` only. The dynamics are thus nonlinear in four directions: the three components of this sum, and ``\varphi``, i.e., ``x^n = [v + \frac{T_s}{2} F \theta; \varphi]`` and `nxn = 4`. No partitioning of the state variables has this property, since both ``v`` and ``\theta`` influence the nonlinearity. The [`DirectionalMUKF`](@ref) accepts directions that are linear combinations of state variables, as columns of a matrix ``V`` of size `nx × nxn` such that ``x^n = V^T x``, here a function of the input ``F``:
 
 ```@example mukfparam
