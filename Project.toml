@@ -30,6 +30,10 @@ Reactant = "3c362404-f566-11ee-1572-e11a4b42c853"
 SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
 SeeToDee = "1c904df7-48cd-41e7-921b-d889ed9a470c"
 
+[sources.SeeToDee]
+rev = "main"
+url = "https://github.com/baggepinnen/SeeToDee.jl"
+
 [extensions]
 LowLevelParticleFiltersControlSystemsBaseExt = "ControlSystemsBase"
 LowLevelParticleFiltersDistributionsExt = "Distributions"
@@ -39,9 +43,6 @@ LowLevelParticleFiltersPlotsExt = "Plots"
 LowLevelParticleFiltersReactantExt = "Reactant"
 LowLevelParticleFiltersSciMLBaseExt = "SciMLBase"
 LowLevelParticleFiltersSeeToDeeExt = "SeeToDee"
-
-[sources]
-SeeToDee = {url = "https://github.com/baggepinnen/SeeToDee.jl", rev = "main"}
 
 [compat]
 ControlSystemsBase = "1"
@@ -62,7 +63,7 @@ Reactant = "0.2.295"
 RecipesBase = "0.8, 1.0"
 SLEEFPirates = "0.6"
 SciMLBase = "2, 3"
-SeeToDee = "1.14"
+SeeToDee = "1.14, 1"
 SpecialFunctions = "2.5.1"
 StaticArrays = "<0.13, 1"
 Statistics = "1.7"
