@@ -1,6 +1,6 @@
 # Interacting multiple models
 
-mutable struct IMM{MT, PT, XT, RT, μT, PAT, NX, NR} <: AbstractFilter
+mutable struct IMM{MT, PT, XT, RT, μT, PAT, NX, NR, PM} <: AbstractFilter
     models::MT
     P::PT
     x::XT
@@ -12,6 +12,8 @@ mutable struct IMM{MT, PT, XT, RT, μT, PAT, NX, NR} <: AbstractFilter
     new_R::NR
     interact::Bool
     names::SignalNames
+    Pt::PM            # The transition matrix of the most recent prediction, used only if P is not a matrix
+    Pt_evaluated::Bool # Whether Pt has been evaluated since the last reset
 end
 
 
@@ -42,20 +44,27 @@ Ref: "Interacting multiple model methods in target tracking: a survey", E. Mazor
 
 # Arguments:
 - `models`: An array of Kalman-type filters, such as [`KalmanFilter`](@ref), [`ExtendedKalmanFilter`](@ref), [`UnscentedKalmanFilter`](@ref), etc. The state of each model must have the same meaning, such that forming a weighted average makes sense.
-- `P`: The mode-transition probability matrix. `P[i,j]` is the probability of transitioning from mode `i` to mode `j` (each row must sum to one).
+- `P`: The mode-transition probability matrix. `P[i,j]` is the probability of transitioning from mode `i` to mode `j` (each row must sum to one). `P` may also be a function `P(x, u, p, t)` that returns this matrix, or a three-dimensional array with time along the last dimension (requires `Ts = 1`), see the section below.
 - `μ`: The initial mixing probabilities. `μ[i]` is the probability of being in mode `i` at the initial contidion (must sum to one).
 - `check`: If `true`, check that the inputs are valid. If `false`, skip the checks.
 - `p`: Parameters for the filter. NOTE: this `p` is shared among all internal filters. The internal `p` of each filter will be overridden by this one.
 - `interact`: If `true`, the filter will run the interaction as part of [`update!`](@ref) and [`forward_trajectory`](@ref). If `false`, the filter will not run the interaction step. This choice can be overridden by passing the keyword argument `interact` to the respective functions.
 - `names`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering and smoothing solutions. Defaults to the names of the first model with the system name `"IMM"`.
+
+# Transition probabilities that depend on state, input, parameters or time
+If `P` is a function, `P(x, u, p, t)` contains the probabilities of the mode transitions from time `t` to `t + Ts`, where `x` is the combined state estimate `imm.x`, and `u` and `p` are the input and the parameters at time `t`. The function is evaluated by [`interact!`](@ref) and [`predict!`](@ref), and the matrix evaluated by `predict!` is also used in the following [`correct!`](@ref), which refers to the same transition. The first call to `correct!` after the construction or a reset of the filter is not preceded by a prediction, and evaluates `P` for the arguments of `correct!` and the initial state estimate.
+
+The size of the returned matrix is verified, but not that its rows sum to one.
 """
-function IMM(models, P::AbstractMatrix, μ::AbstractVector; check=true, p = NullParameters(), interact = true, names = SignalNames(models[1].names, "IMM"))
+function IMM(models, P, μ::AbstractVector; check=true, p = NullParameters(), interact = true, names = SignalNames(models[1].names, "IMM"))
+    N = length(models)
     if check
-        N = length(models)
         length(μ) == N || throw(ArgumentError("μ must have the same length as the number of models"))
-        LinearAlgebra.checksquare(P) == N || throw(ArgumentError("P must be square with side length same as the number of models"))
         sum(μ) ≈ 1.0 || throw(ArgumentError("μ must sum to 1.0"))
-        all(x ≈ 1 for x in sum(P, dims=2)) || throw(ArgumentError("P must sum to 1.0 along rows"))
+        if P isa AbstractMatrix
+            LinearAlgebra.checksquare(P) == N || throw(ArgumentError("P must be square with side length same as the number of models"))
+            all(x ≈ 1 for x in sum(P, dims=2)) || throw(ArgumentError("P must sum to 1.0 along rows"))
+        end
         allequal(typeof(m.x) for m in models) || @warn("The list of models have different type of their state vector x, this leads to poor performance. Turn off this warining by passing IMM(..., check=false)")
         allequal(typeof(m.R) for m in models) || @warn("The list of models have different type of their state vector x, this leads to poor performance. Turn off this warining by passing IMM(..., check=false)")
         allequal(m.Ts for m in models) || throw(ArgumentError("All models must have the same sampling time Ts"))
@@ -66,8 +75,20 @@ function IMM(models, P::AbstractMatrix, μ::AbstractVector; check=true, p = Null
     R = sum(i->μT[i]*models[i].R, eachindex(models))
     new_x = [copy(model.x) for model in models]
     new_R = [copy(model.R) for model in models]
-    IMM(models, P, x, R, μT, copy(μT), p, new_x, new_R, interact, names)
+    Pt = P isa AbstractMatrix ? nothing : zeros(eltype(μT), N, N)
+    IMM(models, P, x, R, μT, copy(μT), p, new_x, new_R, interact, names, Pt, false)
 end
+
+# The transition matrix for the transition from time t to t + Ts. The result is stored if P is not a matrix
+function evaluate_transition_matrix!(imm::IMM, u, p = parameters(imm), t = index(imm.models[1])*imm.Ts)
+    imm.P isa AbstractMatrix && return imm.P
+    copy!(imm.Pt, get_mat(imm.P, imm.x, u, p, t))
+    imm.Pt_evaluated = true
+    imm.Pt
+end
+
+# The transition matrix of the most recent prediction
+current_transition_matrix(imm::IMM) = imm.P isa AbstractMatrix ? imm.P : imm.Pt
 
 function Base.getproperty(imm::IMM, s::Symbol)
     s ∈ fieldnames(typeof(imm)) && return getfield(imm, s)
@@ -80,14 +101,15 @@ end
 
 
 """
-    interact!(imm::IMM)
+    interact!(imm::IMM, u = nothing, p = parameters(imm), t = index(imm.models[1])*imm.Ts)
 
-The interaction step of the IMM filter updates the state and covariance of each internal model based on the mixing probabilities `imm.μ` and the transition probability matrix `imm.P`.
+The interaction step of the IMM filter updates the state and covariance of each internal model based on the mixing probabilities `imm.μ` and the transition probability matrix `imm.P`. The arguments `u, p, t` are used only if `imm.P` is a function or a time-varying matrix, and must then be the same as those passed to [`predict!`](@ref).
 
 Models with small mixing probabilities will have their states and covariances updated more towards the states and covariances of models with higher mixing probabilities, and vice versa.
 """
-function interact!(imm::IMM)
-    (; μ, P, models, new_x, new_R) = imm
+function interact!(imm::IMM, u = nothing, p = parameters(imm), t = index(imm.models[1])*imm.Ts)
+    (; μ, models, new_x, new_R) = imm
+    P = evaluate_transition_matrix!(imm, u, p, t)
     @assert sum(μ) ≈ 1.0
     cj = P'μ
     for j in eachindex(models)
@@ -123,10 +145,12 @@ function calc_μij(P, μ, cj)
     P*μ/cj # This overflows for Dual numbers when cj has extremely small values
 end
 
-function predict!(imm::IMM, args...; kwargs...)
+# Vararg{Any,N} forces specialization on the types of p and t
+function predict!(imm::IMM, u, args::Vararg{Any,N}; kwargs...) where N
+    evaluate_transition_matrix!(imm, u, args...) # Also used by the following call to correct!
     for (model,μ) in zip(imm.models, imm.μ)
         # iszero(μ) && continue # Filter has died
-        predict!(model, args...; kwargs...)
+        predict!(model, u, args...; kwargs...)
     end
 end
 
@@ -141,8 +165,9 @@ The returned tuple consists of the sum of the log-likelihood of all models, the 
 
 If the measurement `y` is missing (see [`LowLevelParticleFilters.ismissing_measurement`](@ref)), the correction of the individual models is skipped and the mode probabilities are propagated by the transition probability matrix only.
 """
-function correct!(imm::IMM, u, y, args...; expnormalize = true, kwargs...)
-    (; μ, P, models) = imm
+function correct!(imm::IMM, u, y, args::Vararg{Any,N}; expnormalize = true, kwargs...) where N
+    (; μ, models) = imm
+    P = imm.Pt_evaluated ? current_transition_matrix(imm) : evaluate_transition_matrix!(imm, u, args...)
     lls = zeros(eltype(imm.x), length(models))
     rest = []
     # For a missing measurement, the mode probabilities are propagated by the transition matrix only
@@ -219,10 +244,10 @@ The same three-tuple as [`correct!(imm::IMM, ...)`](@ref): the sum of model
 log-likelihoods, the vector of individual model log-likelihoods, and an
 array of the remaining return values from each model's `correct!`.
 """
-function update!(imm::IMM, u, y, args...; correct_kwargs = (;), predict_kwargs = (;), interact = imm.interact)
+function update!(imm::IMM, u, y, args::Vararg{Any,N}; correct_kwargs = (;), predict_kwargs = (;), interact = imm.interact) where N
     ll, lls, rest = correct!(imm, u, y, args...; correct_kwargs...)
     combine!(imm)
-    interact && interact!(imm)
+    interact && interact!(imm, u, args...)
     predict!(imm, u, args...; predict_kwargs...)
     ll, lls, rest
 end
@@ -237,6 +262,7 @@ function reset!(imm::IMM)
     imm.x = sum(i->μ0[i]*models[i].x, eachindex(models))
     imm.R = sum(i->μ0[i]*models[i].R, eachindex(models))
     imm.μ = copy(imm.μ0)
+    imm.Pt_evaluated = false
     nothing
 end
 
@@ -284,8 +310,8 @@ end
 # Internal implementation of forward_trajectory(::IMM). If `save_models = Val(true)`, the
 # filtered estimates of each individual model, x^j(k|k) and R^j(k|k) (after the correction
 # but before the interaction), as well as the mixed (interacted) states that each model was
-# propagated from in the prediction step, are stored and returned as well. These are required
-# by the IMM smoother.
+# propagated from in the prediction step, and the transition matrices, are stored and returned
+# as well. These are required by the IMM smoother.
 function _forward_trajectory_imm(imm::IMM, u::AbstractVector, y::AbstractVector, p, t, interact, ::Val{save_models}) where save_models
     reset!(imm)
     T    = length(y)
@@ -300,6 +326,7 @@ function _forward_trajectory_imm(imm::IMM, u::AbstractVector, y::AbstractVector,
         xf = [Vector{typeof(m.x)}(undef, T) for m in imm.models] # Filtered x^j(k|k)
         Rf = [Vector{typeof(m.R)}(undef, T) for m in imm.models] # Filtered R^j(k|k)
         xm = [Vector{typeof(m.x)}(undef, T) for m in imm.models] # Mixed states used in predict!
+        Ps = Vector{typeof(current_transition_matrix(imm))}(undef, T) # Ps[k] refers to the transition from k to k+1
     end
     for k = 1:T
         ti = t[k]
@@ -322,7 +349,7 @@ function _forward_trajectory_imm(imm::IMM, u::AbstractVector, y::AbstractVector,
             yh = measurement(imm)(state(imm), u[k], p, ti)
             e[k] = yk .- yh
         end
-        interact && interact!(imm)
+        interact && interact!(imm, u[k], p, ti)
         if save_models
             for (j, model) in enumerate(imm.models)
                 xm[j][k] = copy(model.x)
@@ -331,8 +358,11 @@ function _forward_trajectory_imm(imm::IMM, u::AbstractVector, y::AbstractVector,
         xt[k] = state(imm)      |> copy
         Rt[k] = covariance(imm) |> copy
         predict!(imm, u[k], p, ti)
+        if save_models
+            Ps[k] = copy(current_transition_matrix(imm))
+        end
     end
     sol = KalmanFilteringSolution(imm,u,y,x,xt,R,Rt,ll,e,nothing,nothing,μ,t)
-    models_sol = save_models ? (; xf, Rf, xm) : nothing
+    models_sol = save_models ? (; xf, Rf, xm, Ps) : nothing
     sol, models_sol
 end
