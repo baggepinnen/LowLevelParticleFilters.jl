@@ -40,9 +40,6 @@ LowLevelParticleFiltersReactantExt = "Reactant"
 LowLevelParticleFiltersSciMLBaseExt = "SciMLBase"
 LowLevelParticleFiltersSeeToDeeExt = "SeeToDee"
 
-[sources]
-SeeToDee = {url = "https://github.com/baggepinnen/SeeToDee.jl", rev = "main"}
-
 [compat]
 ControlSystemsBase = "1"
 DelimitedFiles = "1"

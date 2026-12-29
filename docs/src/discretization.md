@@ -18,6 +18,9 @@ where the integer `supersample` determines the number of RK4 steps that is taken
     - State-estimation enjoys feedback from measurements that corrects for slight errors due to integration.
 
 ### Discretization for the DirectionalMUKF
+!!! warning "Experimental"
+    The [`DirectionalMUKF`](@ref) is currently considered experimental and its user interface may change in the future without respecting semantic versioning.
+
 The number of sigma points of a [`DirectionalMUKF`](@ref) is determined by the number of directions of the state space that enter the *discrete-time* dynamics nonlinearly. Consider continuous-time dynamics where the state enters nonlinearly only through ``z = V^T x``,
 ```math
 \dot x = A x + c(u, p, t) + B φ(V^T x, u, p, t)
