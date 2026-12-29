@@ -137,7 +137,7 @@ function smooth(imm::IMM, u::AbstractVector, y::AbstractVector, p=parameters(imm
 
     for k = T-1:-1:1
         P = Ps[k]
-        logP = log.(P)
+        logP = map(Pij -> iszero(Pij) ? oftype(float(Pij), -Inf) : log(Pij), P) # The derivative of log(0) is not finite
         # Backward prediction k+1 -> k through the inverse dynamics of each model
         for i in 1:nm
             x̂b[i], R̂b[i], logabsdetA = _imm_backward_predict(models[i], xb[i], Rb[i], xm[i][k], u[k], p, t[k])

@@ -52,7 +52,7 @@ Ref: "Interacting multiple model methods in target tracking: a survey", E. Mazor
 - `names`: A [`SignalNames`](@ref) object that specifies the names of the state, input and output signals, used as labels when plotting filtering and smoothing solutions. Defaults to the names of the first model with the system name `"IMM"`.
 
 # Transition probabilities that depend on state, input, parameters or time
-If `P` is a function, `P(x, u, p, t)` contains the probabilities of the mode transitions from time `t` to `t + Ts`, where `x` is the combined state estimate `imm.x`, and `u` and `p` are the input and the parameters at time `t`. The function is evaluated by [`interact!`](@ref) and [`predict!`](@ref), and the matrix evaluated by `predict!` is also used in the following [`correct!`](@ref), which refers to the same transition. The first call to `correct!` after the construction or a reset of the filter is not preceded by a prediction, and evaluates `P` for the arguments of `correct!` and the initial state estimate.
+If `P` is a function, `P(x, u, p, t)` contains the probabilities of the mode transitions from time `t` to `t + Ts`, where `x` is the combined state estimate `imm.x`, and `u` and `p` are the input and the parameters at time `t`. The function is evaluated by [`interact!`](@ref) and [`predict!`](@ref), and the matrix evaluated by `predict!` is also used in the following [`correct!`](@ref), which refers to the same transition. If `correct!` is called before the first prediction, as is done by [`update!`](@ref) and [`forward_trajectory`](@ref), `P` is evaluated for the arguments of `correct!` and the initial state estimate. The function must return the same matrix if it is called repeatedly with the same arguments.
 
 The size of the returned matrix is verified, but not that its rows sum to one.
 """
@@ -167,7 +167,10 @@ If the measurement `y` is missing (see [`LowLevelParticleFilters.ismissing_measu
 """
 function correct!(imm::IMM, u, y, args::Vararg{Any,N}; expnormalize = true, kwargs...) where N
     (; μ, models) = imm
-    P = imm.Pt_evaluated ? current_transition_matrix(imm) : evaluate_transition_matrix!(imm, u, args...)
+    if !(imm.P isa AbstractMatrix || imm.Pt_evaluated) # No preceding prediction
+        evaluate_transition_matrix!(imm, u, args...)
+    end
+    P = current_transition_matrix(imm)
     lls = zeros(eltype(imm.x), length(models))
     rest = []
     # For a missing measurement, the mode probabilities are propagated by the transition matrix only
@@ -359,7 +362,7 @@ function _forward_trajectory_imm(imm::IMM, u::AbstractVector, y::AbstractVector,
         Rt[k] = covariance(imm) |> copy
         predict!(imm, u[k], p, ti)
         if save_models
-            Ps[k] = copy(current_transition_matrix(imm))
+            Ps[k] = imm.P isa AbstractMatrix ? imm.P : copy(imm.Pt)
         end
     end
     sol = KalmanFilteringSolution(imm,u,y,x,xt,R,Rt,ll,e,nothing,nothing,μ,t)
