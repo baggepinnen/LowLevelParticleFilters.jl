@@ -9,7 +9,7 @@
 #   M_k^j        Mode j is active on the interval (k-1, k], i.e., model j propagates x(k-1) -> x(k).
 #                This matches the forward pass of `IMM`, where the model that is corrected at time k
 #                is the one that was used in the prediction from k-1 to k.
-#   P[i, j]      P(M_{k+1}^j | M_k^i), the mode transition probability matrix
+#   P[i, j]      P(M_{k+1}^j | M_k^i), the mode transition probability matrix, evaluated at time k if it is not constant
 #   π_k[j]       P(M_k^j), the prior mode probabilities, π_1 = P'μ0, π_{k+1} = P'π_k
 #   x^j(k|k)     Forward filtered estimate conditioned on M_k^j
 #   x̂^{b,i}(k)   Backward one-step prediction of x(k) given y(k+1:T), conditioned on M_{k+1}^i
@@ -29,6 +29,8 @@ The backward filter propagates the model-conditioned estimates backwards in time
 - [`KalmanFilter`](@ref): The backward prediction is exact.
 - [`ExtendedKalmanFilter`](@ref) (including [`IteratedExtendedKalmanFilter`](@ref)): The dynamics are inverted using Newton's method and linearized around the inverted point.
 - [`UnscentedKalmanFilter`](@ref) with additive dynamics noise (`AUGD = false`): The backward prediction is performed using linearization (ForwardDiff) like for the EKF, while the measurement update uses the unscented transform.
+
+If the transition matrix of the filter is a function `P(x, u, p, t)`, the matrices evaluated in the forward pass are used also in the backward pass. If `P` depends on `x`, this is an approximation, since the information about the state in the mode transitions is neglected.
 
 The forward pass applies the forgetting factor `α` of the individual filters, while the backward pass does not.
 
@@ -76,9 +78,8 @@ function smooth(imm::IMM, u::AbstractVector, y::AbstractVector, p=parameters(imm
     T = length(y)
     T >= 1 || throw(ArgumentError("Cannot smooth an empty trajectory"))
     sol, fw = _forward_trajectory_imm(imm, u, y, p, t, interact, Val(true))
-    (; xf, Rf, xm) = fw
+    (; xf, Rf, xm, Ps) = fw
     μf = sol.extra
-    P  = imm.P
     nm = length(imm.models)
     FT = eltype(μf)
     if diffuse_scale === nothing
@@ -88,7 +89,6 @@ function smooth(imm::IMM, u::AbstractVector, y::AbstractVector, p=parameters(imm
     # The backward filter is run on copies of the models so that the state of `imm` after
     # smoothing is the same as after a call to `forward_trajectory`.
     models = deepcopy(imm.models)
-    logP = log.(P)
 
     xT = similar(sol.xt)
     RT = similar(sol.Rt)
@@ -136,6 +136,8 @@ function smooth(imm::IMM, u::AbstractVector, y::AbstractVector, p=parameters(imm
     Rs    = Vector{RTT}(undef, nm)
 
     for k = T-1:-1:1
+        P = Ps[k]
+        logP = map(Pij -> iszero(Pij) ? oftype(float(Pij), -Inf) : log(Pij), P) # The derivative of log(0) is not finite
         # Backward prediction k+1 -> k through the inverse dynamics of each model
         for i in 1:nm
             x̂b[i], R̂b[i], logabsdetA = _imm_backward_predict(models[i], xb[i], Rb[i], xm[i][k], u[k], p, t[k])

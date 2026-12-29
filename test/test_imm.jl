@@ -117,6 +117,24 @@ for i = 1:T
 end
 
 
+## Transition matrix as a function ============================================
+# The filters are identical, the mode probabilities are thus determined by the transition matrices only.
+# The first correction uses the matrix at time 0, after which the matrix of the preceding prediction is used
+Pfun(x, u, p, t) = (a = p*(1 + sin(t))/2 + 0.01abs(u[1]); SA[1-a a; 0.3 0.7])
+imm = IMM([deepcopy(kf1), deepcopy(kf1)], Pfun, [0.5, 0.5]; p = 0.4)
+sol = forward_trajectory(imm, u, y)
+let μ = [0.5, 0.5]
+    for k = 1:T
+        j = max(k-1, 1)
+        μ = Pfun(0, u[j], 0.4, j-1)'μ
+        @test sol.extra[:, k] ≈ μ
+    end
+end
+reset!(imm)
+foreach((u, y) -> update!(imm, u, y), u, y) # Default values of p and t
+@test imm.μ ≈ sol.extra[:, end]
+@test_throws ArgumentError predict!(IMM([kf1, kf1], (x, u, p, t) -> ones(1, 2), [0.5, 0.5]), u[1])
+
 ## Various functions
 x,u,y = simulate(imm, T, du) # Simulate the IMM
 

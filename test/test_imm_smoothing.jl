@@ -19,16 +19,16 @@ const d0s  = SimpleMvNormal(@SVector(zeros(2)), SMatrix{2,2}(1.0I))
 
 make_kfs() = (KalmanFilter(A1s, Bs, Cs, 0, R11s, R2s, d0s), KalmanFilter(A2s, Bs, Cs, 0, R12s, R2s, d0s))
 
-function simulate_jmls(T, rng)
+function simulate_jmls(T, rng, P = (x,u,p,t) -> Ptr)
     s = zeros(Int, T)
     x = Vector{Vector{Float64}}(undef, T)
     y = similar(x)
     u = [randn(rng, 1) for _ in 1:T]
-    s[1] = rand(rng) < (Ptr'μ0)[1] ? 1 : 2
+    s[1] = rand(rng) < (P(0,0,0,0)'μ0)[1] ? 1 : 2
     x[1] = Vector(d0s.μ) .+ randn(rng, 2)
     for k in 1:T
         if k > 1
-            s[k] = rand(rng) < Ptr[s[k-1], 1] ? 1 : 2
+            s[k] = rand(rng) < P(0,0,0,k-2)[s[k-1], 1] ? 1 : 2
             A, R1 = s[k] == 1 ? (A1s, R11s) : (A2s, R12s)
             x[k] = A*x[k-1] + Bs*u[k-1] + cholesky(Matrix(R1)).L*randn(rng, 2)
         end
@@ -38,14 +38,14 @@ function simulate_jmls(T, rng)
 end
 
 # Exact posterior means and mode probabilities by enumerating all 2^T mode sequences
-function exact_smoother(u, y)
+function exact_smoother(u, y, P = (x,u,p,t) -> Ptr)
     T = length(y)
     lws = Float64[]
     means = Vector{Vector{Vector{Float64}}}()
     mprobs = Vector{Matrix{Float64}}()
     for bits in 0:(2^T-1)
         s = [((bits >> (k-1)) & 1) + 1 for k in 1:T]
-        lw = log((Ptr'μ0)[s[1]]) + sum(log(Ptr[s[k-1], s[k]]) for k in 2:T; init=0.0)
+        lw = log((P(0,0,0,0)'μ0)[s[1]]) + sum(log(P(0,0,0,k-2)[s[k-1], s[k]]) for k in 2:T; init=0.0)
         xp = [zeros(2) for _ in 1:T]; Pp = [zeros(2,2) for _ in 1:T]
         xt = similar(xp); Pt = similar(Pp)
         xp[1] = Vector(d0s.μ); Pp[1] = Matrix(d0s.Σ)
@@ -103,16 +103,16 @@ x, u, y, s = simulate_jmls(T, MersenneTwister(1))
     @test_throws ArgumentError smooth(imm, u, y; backward_init = :foo)
 end
 
-@testset "Close to exact smoother on short sequences" begin
+@testset "Close to exact smoother on short sequences" for P in ((x,u,p,t) -> Ptr, (x,u,p,t) -> isodd(t) ? Ptr : SA[0.2 0.8; 0.7 0.3])
     rng = MersenneTwister(3)
     e_filt = 0.0; e_smooth = 0.0; e_exact = 0.0; d_smooth = 0.0; d_filt = 0.0; m_smooth = 0.0; m_filt = 0.0
     N = 30
     for rep in 1:N
         Ts = 10
-        x, u, y, s = simulate_jmls(Ts, rng)
-        imm = IMM(collect(make_kfs()), Ptr, μ0)
+        x, u, y, s = simulate_jmls(Ts, rng, P)
+        imm = IMM(collect(make_kfs()), P, μ0)
         ssol = smooth(imm, u, y)
-        xe, me = exact_smoother(u, y)
+        xe, me = exact_smoother(u, y, P)
         @test all(sum(ssol.extraT, dims=1) .≈ 1)
         e_filt   += mean(sum(abs2, ssol.xt[k] - x[k]) for k in 1:Ts)
         e_smooth += mean(sum(abs2, ssol.xT[k] - x[k]) for k in 1:Ts)
