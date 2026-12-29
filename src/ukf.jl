@@ -398,6 +398,7 @@ In such situations, it is advicable to reconsider the noise model and covariance
 """
 function UnscentedKalmanFilter{IPD,IPM,AUGD,AUGM}(dynamics, measurement_model::AbstractMeasurementModel, R1, d0=SimpleMvNormal(R1); Ts=1.0, p=NullParameters(), nu::Int, ny=measurement_model.ny, nw = nothing, reject=nothing, state_mean=weighted_mean, state_cov=weighted_cov, cholesky! = cholesky!, names=default_names(length(d0), nu, ny, "UKF"), weight_params = TrivialParams(), R1x=nothing, nx = length(d0)) where {IPD,IPM,AUGD,AUGM}
     nx == length(d0) || throw(ArgumentError("nx = $nx differs from the length of d0, $(length(d0))."))
+    nx = length(d0)
     
     T = eltype(d0)
 
@@ -433,10 +434,10 @@ function UnscentedKalmanFilter{IPD,IPM,AUGD,AUGM}(dynamics, measurement_model::A
 end
 
 function UnscentedKalmanFilter{IPD,IPM,AUGD,AUGM}(dynamics, measurement, R1, R2, d0=SimpleMvNormal(R1), args...; Ts = 1.0, p = NullParameters(), ny, nu, reject=nothing, state_mean=weighted_mean, state_cov=weighted_cov, cholesky! = cholesky!, weight_params = TrivialParams(),
-        ne = nothing, innovation = -, mean = weighted_mean, cov = weighted_cov, cross_cov = cross_cov, static = nothing, kwargs...) where {IPD,IPM,AUGD,AUGM}
+        nx = length(d0), nw = nothing, R1x = nothing, names = default_names(length(d0), nu, ny, "UKF"), kwargs...) where {IPD,IPM,AUGD,AUGM}
     T = eltype(d0)
-    measurement_model = UKFMeasurementModel{T,IPM,AUGM}(measurement, R2; nx = length(d0), ny, ne, innovation, mean, cov, cross_cov, static, weight_params)
-    UnscentedKalmanFilter{IPD,IPM,AUGD,AUGM}(dynamics, measurement_model, R1, d0, args...; Ts, p, nu, reject, state_mean, state_cov, cholesky!, weight_params, kwargs...)
+    measurement_model = UKFMeasurementModel{T,IPM,AUGM}(measurement, R2; nx = length(d0), ny, weight_params, kwargs...)
+    UnscentedKalmanFilter{IPD,IPM,AUGD,AUGM}(dynamics, measurement_model, R1, d0, args...; Ts, p, nu, reject, state_mean, state_cov, cholesky!, weight_params, nx, nw, R1x, names)
 end
 
 
@@ -528,9 +529,9 @@ split_augmented(z, x, _) = (nx = length(x); (z[1:nx], z[nx+1:end]))
 # Whether the function f(x, u, p, t, w) is called with static arrays, as Val(true) or Val(false). This is the case unless the noise
 # covariance Q is not static and f does not accept static arrays, e.g., if its arguments are restricted to the type Vector
 function static_parts(f::F, z, x, u, p, t, Q) where F
-    Q isa StaticNoiseCov && return Val(true)
+    (Q isa StaticNoiseCov || !(z isa SVector)) && return Val(true)
     xi, wi = split_augmented(z, x, Val(true))
-    Val(hasmethod(f, typeof((xi, u, p, t, wi))))
+    Val(applicable(f, xi, u, p, t, wi))
 end
 
 # The first elements of z, as many as there are elements of x
@@ -548,8 +549,8 @@ end
 function augmented_moments(x, R, Q, _)
     nx, nw = length(x), size(Q, 1)
     Raug = zeros(promote_type(eltype(R), eltype(Q)), nx + nw, nx + nw)
-    Raug[1:nx, 1:nx] .= R
-    Raug[nx+1:end, nx+1:end] .= Q
+    Raug[1:nx, 1:nx] = R
+    Raug[nx+1:end, nx+1:end] = Q
     [x; zeros(eltype(Q), nw)], Raug
 end
 

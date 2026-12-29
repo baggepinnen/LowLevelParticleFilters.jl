@@ -84,7 +84,7 @@ const noise_inputs = Int[]
 @testset "estimate_nonlinear_directions compiles only the augmented dynamics" begin
     kf = UnscentedKalmanFilter{false,false,true,false}(recording_dynamics, measurement, R1, R2, d0; nu = 1, ny = 2)
     estimate_nonlinear_directions(forward_trajectory(kf, fill(u, 3), fill(y, 3)); N = 2)
-    @test all(==(1), noise_inputs)
+    @test unique(noise_inputs) == [1]
 end
 
 end
