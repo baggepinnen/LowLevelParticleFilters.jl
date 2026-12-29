@@ -27,8 +27,10 @@ When called with a filtering solution `sol`, the forward pass is recomputed sinc
 # Supported models
 The backward filter propagates the model-conditioned estimates backwards in time through the inverse of the dynamics, the dynamics of each model must thus be invertible. This is the case for dynamics obtained by exact (zero-order-hold) discretization of a continuous-time linear system, and for dynamics obtained by numerical integration of a continuous-time system with a sufficiently small step size, but not, e.g., for dynamics with a singular Jacobian. The following model types are supported in the IMM:
 - [`KalmanFilter`](@ref): The backward prediction is exact.
-- [`ExtendedKalmanFilter`](@ref) (including [`IteratedExtendedKalmanFilter`](@ref)): The dynamics are inverted using Newton's method and linearized around the inverted point.
-- [`UnscentedKalmanFilter`](@ref) with additive dynamics noise (`AUGD = false`): The backward prediction is performed using linearization (ForwardDiff) like for the EKF, while the measurement update uses the unscented transform.
+- [`ExtendedKalmanFilter`](@ref) (including [`IteratedExtendedKalmanFilter`](@ref)): The backward filter uses the linearizations of the dynamics and of the measurement function formed in the forward pass.
+- [`UnscentedKalmanFilter`](@ref) with additive dynamics noise (`AUGD = false`): The backward prediction is performed using linearization (ForwardDiff) like for the EKF, while the measurement update uses statistical linearization with the sigma points of the forward pass.
+
+Nonlinear models are thus linearized about the estimates of the forward filter, not about those of the backward filter. The backward filter represents only the information in future measurements, and its mean may be located far from the state when these measurements do not determine all state variables, e.g., close to the end of the data set. As for the Rauch-Tung-Striebel smoother, the accuracy depends on the forward filtered estimates being accurate enough for the linearizations to be valid.
 
 If the transition matrix of the filter is a function `P(x, u, p, t)`, the matrices evaluated in the forward pass are used also in the backward pass. If `P` depends on `x`, this is an approximation, since the information about the state in the mode transitions is neglected.
 
@@ -38,7 +40,7 @@ The forward pass applies the forgetting factor `α` of the individual filters, w
 - `t`: Time vector, defaults to `range(0, step=imm.Ts, length=length(y))` (or `sol.t`).
 - `interact`: Whether or not to run the interaction step in the forward pass. The smoother assumes that the forward filter is an IMM filter, i.e., `interact = true`.
 - `backward_init`: How to initialize the backward filter at the final time step `T`.
-    - `:diffuse` (default): The backward filter of each mode is initialized with the forward filtered mean and a covariance equal to `diffuse_scale` times the forward filtered covariance, and is then corrected with the measurement `y[T]`. The backward filter thus approximates the likelihood ``p(y_{k+1:T} | x_k)`` rather than a posterior, which avoids double counting the information in `y[1:T]`. With this choice, the smoother reduces to the Rauch-Tung-Striebel smoother when the IMM contains a single linear model.
+    - `:diffuse` (default): The backward filter of each mode is initialized with the forward filtered mean and a covariance equal to `diffuse_scale` times the forward filtered covariance, and is then corrected with the measurement `y[T]`. The backward filter thus approximates the likelihood ``p(y_{k+1:T} | x_k)`` rather than a posterior, which avoids double counting the information in `y[1:T]`. With this choice, the smoother reduces to the Rauch-Tung-Striebel smoother when the IMM contains a single [`KalmanFilter`](@ref) or [`ExtendedKalmanFilter`](@ref) with forgetting factor `α = 1`.
     - `:forward`: The backward filter is initialized with the forward filtered model-conditioned estimates at time `T`, as in the description of the algorithm in the EKF/UKF toolbox for Matlab (Hartikainen, Solin & Särkkä). This double counts the information in the forward filtered estimates at the end of the interval, leading to overconfident covariance estimates there.
 - `diffuse_scale`: See `backward_init`. The default is `1/sqrt(eps(T))`, where `T` is the floating-point type of the covariance matrices. A larger value reduces the influence of the initialization on the backward filter, but increases the cancellation error in the first measurement update of the backward filter, which leads to indefinite covariance matrices if the scale approaches `1/eps(T)`.
 
@@ -78,7 +80,7 @@ function smooth(imm::IMM, u::AbstractVector, y::AbstractVector, p=parameters(imm
     T = length(y)
     T >= 1 || throw(ArgumentError("Cannot smooth an empty trajectory"))
     sol, fw = _forward_trajectory_imm(imm, u, y, p, t, interact, Val(true))
-    (; xf, Rf, xm, Ps) = fw
+    (; xp, Rp, xf, Rf, xm, Ps) = fw
     μf = sol.extra
     nm = length(imm.models)
     FT = eltype(μf)
@@ -111,7 +113,7 @@ function smooth(imm::IMM, u::AbstractVector, y::AbstractVector, p=parameters(imm
             # posterior density times the evidence times sqrt(det(2πR)).
             logc[j] = _half_logdet_2π(models[j].R)
             if !(y[T] === missing || ismissing_measurement(y[T]))
-                ll, _ = correct!(models[j], u[T], y[T], p, t[T])
+                ll = _imm_backward_correct!(models[j], xp[j][T], Rp[j][T], xf[j][T], u[T], y[T], p, t[T])
                 logc[j] += ll
             end
             xb[j] = copy(models[j].x)
@@ -202,7 +204,7 @@ function smooth(imm::IMM, u::AbstractVector, y::AbstractVector, p=parameters(imm
             models[j].x = x0
             models[j].R = R0
             if !(y[k] === missing || ismissing_measurement(y[k]))
-                ll, _ = correct!(models[j], u[k], y[k], p, t[k])
+                ll = _imm_backward_correct!(models[j], xp[j][k], Rp[j][k], xf[j][k], u[k], y[k], p, t[k])
                 logcj += ll
             end
             logc[j] = logcj
@@ -249,7 +251,9 @@ _check_imm_smoothing_support(model) = throw(ArgumentError("IMM smoothing is not 
 """
     x̂, R̂, logabsdetA = _imm_backward_predict(model, x, R, xlin, u, p, t)
 
-Propagate the estimate `x, R` of the state at time `k+1` backwards in time to time `k` through the inverse of the dynamics of `model`, ``x_k = f^{-1}(x_{k+1} - w_k)`` with ``w_k ∼ N(0, R_1)``, i.e., the covariance is ``A^{-1}(R + R_1)A^{-T}``. `logabsdetA` is ``\\log|\\det A|``, where ``A`` is the Jacobian of the dynamics at the inverted point. `xlin` is the point at which time and state-dependent matrices are evaluated (the state the forward pass propagated from), and the initial guess for the inversion of nonlinear dynamics.
+Propagate the estimate `x, R` of the state at time `k+1` backwards in time to time `k` through the inverse of the dynamics of `model`. Nonlinear dynamics are replaced by the affine approximation about `xlin`, the state the forward pass propagated from, ``x_{k+1} = f(x_{lin}) + A(x_k - x_{lin}) + w_k`` with ``w_k ∼ N(0, R_1)``. The mean is ``x_{lin} + A^{-1}(x - f(x_{lin}))`` and the covariance is ``A^{-1}(R + R_1)A^{-T}``. `logabsdetA` is ``\\log|\\det A|``.
+
+The approximation must not be formed about the backward estimate: the backward estimate represents the likelihood of the future measurements only, and is arbitrarily far from the state as long as these do not determine all state variables.
 """
 function _imm_backward_predict(kf::KalmanFilter, x, R, xlin, u, p, t)
     A  = get_mat(kf.A, xlin, u, p, t)
@@ -260,26 +264,65 @@ function _imm_backward_predict(kf::KalmanFilter, x, R, xlin, u, p, t)
     x̂, _inv_sandwich(F, R + R1), first(logabsdet(F))
 end
 
-function _imm_backward_predict(kf::_IMMSmoothableNonlinear, x, R, xlin, u, p, t; maxiters = 20)
-    f  = _oop_dynamics(kf)
+function _imm_backward_predict(kf::_IMMSmoothableNonlinear, x, R, xlin, u, p, t)
     R1 = get_mat(kf.R1, xlin, u, p, t)
-    # Solve f(x̂, u, p, t) = x for x̂ using Newton's method, initialized at xlin
-    x̂ = xlin
-    tol = sqrt(eps(float(eltype(x̂))))
-    converged = false
-    for _ in 1:maxiters
-        r  = x - f(x̂, u, p, t)
-        A  = _dynamics_jacobian(kf, x̂, u, p, t)
-        δ  = A \ r
-        x̂  = x̂ + δ
-        if norm(δ) <= tol*(1 + norm(x̂))
-            converged = true
-            break
-        end
-    end
-    converged || @warn "Inversion of the dynamics did not converge in the backward pass of the IMM smoother at t = $t" maxlog=10
-    F = lu(_dynamics_jacobian(kf, x̂, u, p, t))
+    F  = lu(_dynamics_jacobian(kf, xlin, u, p, t))
+    x̂  = xlin + F \ (x - _oop_dynamics(kf)(xlin, u, p, t))
     x̂, _inv_sandwich(F, R + R1), first(logabsdet(F))
+end
+
+"""
+    ll = _imm_backward_correct!(model, xp, Rp, xf, u, y, p, t)
+
+Correct the backward estimate `model.x, model.R` with the measurement `y`. Nonlinear measurement models are replaced by the affine approximation formed in the forward pass, where `xp, Rp` is the predicted and `xf` the filtered estimate of the forward pass, for the same reason as in `_imm_backward_predict`. Returns the log-likelihood.
+"""
+_imm_backward_correct!(kf::KalmanFilter, xp, Rp, xf, u, y, p, t) = first(correct!(kf, u, y, p, t))
+_imm_backward_correct!(kf, xp, Rp, xf, u, y, p, t) = _imm_backward_correct!(kf, kf.measurement_model, xp, Rp, xf, u, y, p, t)
+
+# Linear measurement models
+_imm_backward_correct!(kf, mm::AbstractMeasurementModel, xp, Rp, xf, u, y, p, t) = first(correct!(kf, mm, u, y, p, t))
+
+# The forward pass linearizes at the predicted estimate (EKF) or at the filtered estimate (iterated EKF). Both evaluate the
+# covariance matrices at the predicted estimate
+_imm_backward_correct!(kf, mm::EKFMeasurementModel, xp, Rp, xf, u, y, p, t) = _imm_linearized_correct!(kf, mm, xp, xp, u, y, p, t)
+_imm_backward_correct!(kf, mm::IEKFMeasurementModel, xp, Rp, xf, u, y, p, t) = _imm_linearized_correct!(kf, mm, xf, xp, u, y, p, t)
+
+function _imm_linearized_correct!(kf, mm, xlin, xp, u, y, p, t)
+    C   = get_mat(mm.Cjac, xlin, u, p, t)
+    R2  = get_mat(mm.R2, xp, u, p, t)
+    R12 = mm.R12 === nothing ? nothing : get_mat(mm.R12, xp, u, p, t)
+    _imm_affine_correct!(kf, xlin, y .- mm.measurement(xlin, u, p, t), C, R2, R12)
+end
+
+# Statistical linearization with the sigma points of the forward pass: y ≈ ŷ + C(x - xp) + v, where C follows from the
+# cross-covariance K*S of x and y under the predicted density, and the covariance of v is that of the residuals of the sigma points
+function _imm_backward_correct!(kf, mm::UKFMeasurementModel, xp, Rp, xf, u, y, p, t)
+    x, R = kf.x, kf.R
+    kf.x, kf.R = copy(xp), copy(Rp)
+    R2 = get_mat(mm.R2, xp, u, p, t)
+    (; e, S, K) = correct!(kf, mm, u, y, p, t; R2)
+    kf.x, kf.R = x, R
+    C = (cholesky(Symmetric(Rp)) \ (K*S))'
+    xs, ys = mm.cache.x0, mm.cache.x1
+    ŷ = mean_with_weights(mm.mean, ys, mm.weight_params)
+    for i in eachindex(xs, ys)
+        ys[i] = ys[i] - C*(xs[i] - xp)
+    end
+    _imm_affine_correct!(kf, xp, e, C, compute_S(mm, R2, ŷ), nothing)
+end
+
+# Measurement update with the affine measurement model y = yh + C(x - xlin) + v, v ∼ N(0, R2), where e = y - yh, and R12 is
+# the cross-covariance between the dynamics noise and v, or nothing
+function _imm_affine_correct!(kf, xlin, e, C, R2, R12)
+    (; x, R) = kf
+    e   = e - C*(x - xlin)
+    Rxy = R12 === nothing ? R*C' : R*C' + R12
+    S   = R12 === nothing ? symmetrize(C*Rxy) + R2 : symmetrize(C*Rxy + R12'C') + R2
+    Sᵪ  = cholesky(Symmetric(S))
+    K   = Rxy/Sᵪ
+    kf.x = x + K*e
+    kf.R = symmetrize(R - K*Rxy')
+    extended_logpdf(SimpleMvNormal(PDMat(S, Sᵪ)), e)
 end
 
 # Computes A⁻¹ M A⁻ᵀ given F = lu(A) and a symmetric matrix M
