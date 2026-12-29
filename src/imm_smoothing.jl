@@ -40,7 +40,7 @@ The forward pass applies the forgetting factor `α` of the individual filters, w
 - `t`: Time vector, defaults to `range(0, step=imm.Ts, length=length(y))` (or `sol.t`).
 - `interact`: Whether or not to run the interaction step in the forward pass. The smoother assumes that the forward filter is an IMM filter, i.e., `interact = true`.
 - `backward_init`: How to initialize the backward filter at the final time step `T`.
-    - `:diffuse` (default): The backward filter of each mode is initialized with the forward filtered mean and a covariance equal to `diffuse_scale` times the forward filtered covariance, and is then corrected with the measurement `y[T]`. The backward filter thus approximates the likelihood ``p(y_{k+1:T} | x_k)`` rather than a posterior, which avoids double counting the information in `y[1:T]`. With this choice, the smoother reduces to the Rauch-Tung-Striebel smoother when the IMM contains a single [`KalmanFilter`](@ref) or [`ExtendedKalmanFilter`](@ref).
+    - `:diffuse` (default): The backward filter of each mode is initialized with the forward filtered mean and a covariance equal to `diffuse_scale` times the forward filtered covariance, and is then corrected with the measurement `y[T]`. The backward filter thus approximates the likelihood ``p(y_{k+1:T} | x_k)`` rather than a posterior, which avoids double counting the information in `y[1:T]`. With this choice, the smoother reduces to the Rauch-Tung-Striebel smoother when the IMM contains a single [`KalmanFilter`](@ref) or [`ExtendedKalmanFilter`](@ref) with forgetting factor `α = 1`.
     - `:forward`: The backward filter is initialized with the forward filtered model-conditioned estimates at time `T`, as in the description of the algorithm in the EKF/UKF toolbox for Matlab (Hartikainen, Solin & Särkkä). This double counts the information in the forward filtered estimates at the end of the interval, leading to overconfident covariance estimates there.
 - `diffuse_scale`: See `backward_init`. The default is `1/sqrt(eps(T))`, where `T` is the floating-point type of the covariance matrices. A larger value reduces the influence of the initialization on the backward filter, but increases the cancellation error in the first measurement update of the backward filter, which leads to indefinite covariance matrices if the scale approaches `1/eps(T)`.
 
@@ -282,39 +282,46 @@ _imm_backward_correct!(kf, xp, Rp, xf, u, y, p, t) = _imm_backward_correct!(kf, 
 # Linear measurement models
 _imm_backward_correct!(kf, mm::AbstractMeasurementModel, xp, Rp, xf, u, y, p, t) = first(correct!(kf, mm, u, y, p, t))
 
-# The forward pass linearizes at the predicted estimate (EKF) or at the filtered estimate (iterated EKF)
-_imm_backward_correct!(kf, mm::EKFMeasurementModel, xp, Rp, xf, u, y, p, t) = _imm_linearized_correct!(kf, mm, xp, u, y, p, t)
-_imm_backward_correct!(kf, mm::IEKFMeasurementModel, xp, Rp, xf, u, y, p, t) = _imm_linearized_correct!(kf, mm, xf, u, y, p, t)
+# The forward pass linearizes at the predicted estimate (EKF) or at the filtered estimate (iterated EKF). Both evaluate the
+# covariance matrices at the predicted estimate
+_imm_backward_correct!(kf, mm::EKFMeasurementModel, xp, Rp, xf, u, y, p, t) = _imm_linearized_correct!(kf, mm, xp, xp, u, y, p, t)
+_imm_backward_correct!(kf, mm::IEKFMeasurementModel, xp, Rp, xf, u, y, p, t) = _imm_linearized_correct!(kf, mm, xf, xp, u, y, p, t)
 
-function _imm_linearized_correct!(kf, mm::Union{EKFMeasurementModel, IEKFMeasurementModel}, xlin, u, y, p, t)
-    mm.R12 === nothing || return first(correct!(kf, mm, u, y, p, t))
-    C  = get_mat(mm.Cjac, xlin, u, p, t)
-    R2 = get_mat(mm.R2, xlin, u, p, t)
-    _imm_affine_correct!(kf, xlin, y .- mm.measurement(xlin, u, p, t), C, R2)
+function _imm_linearized_correct!(kf, mm, xlin, xp, u, y, p, t)
+    C   = get_mat(mm.Cjac, xlin, u, p, t)
+    R2  = get_mat(mm.R2, xp, u, p, t)
+    R12 = mm.R12 === nothing ? nothing : get_mat(mm.R12, xp, u, p, t)
+    _imm_affine_correct!(kf, xlin, y .- mm.measurement(xlin, u, p, t), C, R2, R12)
 end
 
-# Statistical linearization with the sigma points of the forward pass: y - ŷ ≈ C(x - xp) + v, where C and
-# the covariance of v follow from the joint covariance of x and y under the predicted density
+# Statistical linearization with the sigma points of the forward pass: y ≈ ŷ + C(x - xp) + v, where C follows from the
+# cross-covariance K*S of x and y under the predicted density, and the covariance of v is that of the residuals of the sigma points
 function _imm_backward_correct!(kf, mm::UKFMeasurementModel, xp, Rp, xf, u, y, p, t)
     x, R = kf.x, kf.R
     kf.x, kf.R = copy(xp), copy(Rp)
-    (; e, S, K) = correct!(kf, mm, u, y, p, t)
+    R2 = get_mat(mm.R2, xp, u, p, t)
+    (; e, S, K) = correct!(kf, mm, u, y, p, t; R2)
     kf.x, kf.R = x, R
-    KS = K*S
-    C  = (cholesky(Symmetric(Rp)) \ KS)'
-    _imm_affine_correct!(kf, xp, e, C, symmetrize(S - C*KS))
+    C = (cholesky(Symmetric(Rp)) \ (K*S))'
+    xs, ys = mm.cache.x0, mm.cache.x1
+    ŷ = mean_with_weights(mm.mean, ys, mm.weight_params)
+    for i in eachindex(xs, ys)
+        ys[i] = ys[i] - C*(xs[i] - xp)
+    end
+    _imm_affine_correct!(kf, xp, e, C, compute_S(mm, R2, ŷ), nothing)
 end
 
-# Measurement update with the affine measurement model y = yh + C(x - xlin) + v, v ∼ N(0, R2), where e = y - yh
-function _imm_affine_correct!(kf, xlin, e, C, R2)
+# Measurement update with the affine measurement model y = yh + C(x - xlin) + v, v ∼ N(0, R2), where e = y - yh, and R12 is
+# the cross-covariance between the dynamics noise and v, or nothing
+function _imm_affine_correct!(kf, xlin, e, C, R2, R12)
     (; x, R) = kf
-    e  = e - C*(x - xlin)
-    RC = R*C'
-    S  = symmetrize(C*RC) + R2
-    Sᵪ = cholesky(Symmetric(S))
-    K  = RC/Sᵪ
+    e   = e - C*(x - xlin)
+    Rxy = R12 === nothing ? R*C' : R*C' + R12
+    S   = R12 === nothing ? symmetrize(C*Rxy) + R2 : symmetrize(C*Rxy + R12'C') + R2
+    Sᵪ  = cholesky(Symmetric(S))
+    K   = Rxy/Sᵪ
     kf.x = x + K*e
-    kf.R = symmetrize(R - K*RC')
+    kf.R = symmetrize(R - K*Rxy')
     extended_logpdf(SimpleMvNormal(PDMat(S, Sᵪ)), e)
 end
 

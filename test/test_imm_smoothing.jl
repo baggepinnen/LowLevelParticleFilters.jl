@@ -275,6 +275,27 @@ end
     end
 end
 
+@testset "Linearization of the measurement" begin
+    f(x, u, p, t) = SA[x[1] + 0.1x[2], 0.95x[2] - 0.1sin(x[1]) + 0.1u[1]]
+    g(x, u, p, t) = SA[x[1] + 0.1x[1]^2]
+    R2x(x, u, p, t) = SA[0.05 + 0.1x[1]^2;;]
+    R1 = SA[1e-3 0; 0 1e-2]
+    u = [SA[sin(0.1k)] for k in 1:100]
+    kws = (; nu = 1, ny = 1)
+    single(kf, y = y) = smooth(IMM([kf], ones(1,1), [1.0]), u, y)
+    ekf = ExtendedKalmanFilter(f, g, R1, R2s, d0s; kws...)
+    y = simulate(ekf, u)[3]
+    ref = single(ekf)
+    # The cross-covariance is a function in order to use the general expressions
+    mm = EKFMeasurementModel{Float64,false}(g, R2s; nx = 2, ny = 1, R12 = (x, u, p, t) -> zero(SMatrix{2,1,Float64}))
+    @test single(ExtendedKalmanFilter(ekf.kf, f, mm)).xT ≈ ref.xT
+    # The filters are equivalent for a linear measurement function and covariance matrix that depends on the state
+    h(x, u, p, t) = SA[x[1]]
+    ekf = ExtendedKalmanFilter(f, h, R1, R2x, d0s; kws...)
+    iekf = IteratedExtendedKalmanFilter(f, h, R1, R2x, d0s; kws...)
+    @test single(iekf).xT ≈ single(ekf).xT
+end
+
 @testset "Unsupported model types" begin
     sqkf = SqKalmanFilter(A1s, Bs, Cs, 0, R11s, R2s, d0s)
     imm = IMM([sqkf, sqkf], Ptr, μ0)
