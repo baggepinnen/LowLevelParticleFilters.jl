@@ -154,19 +154,19 @@ function estimate_nonlinear_directions(sol::KalmanFilteringSolution; inds = _def
     N >= 2 || throw(ArgumentError("N must be at least 2, got $N."))
     kf = sol.f
     IPD, AUGD = _dynamics_type(kf)
-    f = _oop(Val(IPD), kf.dynamics, length(sol.xt[1]))
-    samples = map(inds) do i
-        x, u, t, R = sol.xt[i], sol.u[i], sol.t[i], _full_covariance(sol.Rt[i])
-        if AUGD
-            Rw = get_mat(kf.R1, x, u, p, t)
-            w0 = zero(SVector{size(Rw, 1),eltype(x)})
-            R = [Matrix(R) zeros(length(x), length(w0)); zeros(length(w0), length(x)) Matrix(Rw)]
-            _sample_jacobians(z -> _call_augmented(f, z, x, w0, u, p, t), [x; w0], R, N, rng), R
-        else
-            _sample_jacobians(x -> f(x, u, p, t), x, R, N, rng), R
-        end
-    end
+    f = _oop(IPD, kf.dynamics, length(sol.xt[1]))
+    samples = map(i -> _sample_operating_point(AUGD, f, kf, sol.xt[i], _full_covariance(sol.Rt[i]), sol.u[i], p, sol.t[i], N, rng), inds)
     estimate_nonlinear_directions(first.(samples), last.(samples); P, kwargs...)
+end
+
+# Jacobians at samples of the state, or of [x; w] if the dynamics have a noise input, and the covariance matrix of the samples.
+# The two cases are separate methods, such that only the form of the dynamics that the filter uses is compiled
+_sample_operating_point(::Val{false}, f::F, kf, x, R, u, p, t, N, rng) where F = _sample_jacobians(x -> f(x, u, p, t), x, R, N, rng), R
+function _sample_operating_point(::Val{true}, f::F, kf, x, R, u, p, t, N, rng) where F
+    Rw = get_mat(kf.R1, x, u, p, t)
+    w0 = zero(SVector{size(Rw, 1),eltype(x)})
+    Rz = [Matrix(R) zeros(length(x), length(w0)); zeros(length(w0), length(x)) Matrix(Rw)]
+    _sample_jacobians(z -> _call_augmented(f, z, x, w0, u, p, t), [x; w0], Rz, N, rng), Rz
 end
 
 _default_inds(T) = T < 2 ? (1:T) : unique(round.(Int, range(1, T - 1, length = min(T - 1, 100))))
@@ -176,9 +176,9 @@ function _check_inds(inds, T)
 end
 
 # Whether the dynamics operate in-place, and whether they have a noise input
-_dynamics_type(::AbstractExtendedKalmanFilter{IPD}) where IPD = IPD, false
-_dynamics_type(::UnscentedKalmanFilter{IPD,<:Any,AUGD}) where {IPD,AUGD} = IPD, AUGD
-_dynamics_type(::DirectionalMUKF{IPD,AUGD}) where {IPD,AUGD} = IPD, AUGD
+_dynamics_type(::AbstractExtendedKalmanFilter{IPD}) where IPD = Val(IPD), Val(false)
+_dynamics_type(::UnscentedKalmanFilter{IPD,<:Any,AUGD}) where {IPD,AUGD} = Val(IPD), Val(AUGD)
+_dynamics_type(::DirectionalMUKF{IPD,AUGD}) where {IPD,AUGD} = Val(IPD), Val(AUGD)
 _dynamics_type(kf) = throw(ArgumentError("Solutions from filters of type $(nameof(typeof(kf))) are not supported. Provide the dynamics, state estimates, inputs and covariance matrices as separate arguments."))
 
 # Filters on square-root form store the upper triangular Cholesky factor

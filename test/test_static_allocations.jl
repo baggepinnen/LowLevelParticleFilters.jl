@@ -45,4 +45,13 @@ end
     @test kf.x ≈ 0.5d0.μ + SA[0.0, u[1]]
 end
 
+# The compilation time is large if a generated dynamics function is compiled also for a form that the filter does not use
+const noise_inputs = Int[]
+@generated recording_dynamics(x, u, p, t, w...) = (push!(noise_inputs, length(w)); :(0.9x + sin.(x) + w[1]))
+@testset "estimate_nonlinear_directions compiles only the augmented dynamics" begin
+    kf = UnscentedKalmanFilter{false,false,true,false}(recording_dynamics, measurement, R1, R2, d0; nu = 1, ny = 2)
+    estimate_nonlinear_directions(forward_trajectory(kf, fill(u, 3), fill(y, 3)); N = 2)
+    @test all(==(1), noise_inputs)
+end
+
 end
