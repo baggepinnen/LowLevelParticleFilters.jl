@@ -230,6 +230,7 @@ function sigmapoints!(xs, m, Σ::AbstractMatrix, weight_params, cholesky! = chol
         X = cholesky!(CI).L
     end
     xs[1] = m
+    m = xs[1] # Converted to the type of the sigma points, which avoids allocations if m is not static
     @inbounds @views for i in 2:n+1
         @bangbang xs[i] .= X[:,i-1]
         @bangbang xs[i+n] .= .-xs[i] .+ m
@@ -515,14 +516,22 @@ end
 const StaticNoiseCov = Union{SMatrix, Diagonal{<:Any, <:SVector}}
 
 """
-    xi, wi = split_augmented(z, x, Q)
+    xi, wi = split_augmented(z, x, static::Val)
 
-Split the augmented sigma point `z = [xi; wi]` into the state `xi`, of the same length as `x`, and the noise `wi`. The parts are static arrays if `z`, `x` and the noise covariance `Q` are.
+Split the augmented sigma point `z = [xi; wi]` into the state `xi`, of the same length as `x`, and the noise `wi`. The parts are static arrays if `z` and `x` are and `static = Val(true)`.
 """
-@inline function split_augmented(z::SVector{L}, x::SVector{nx}, ::StaticNoiseCov) where {L,nx}
-    state_part(z, x), SVector(ntuple(i -> z[nx+i], Val(L - nx)))
+@inline function split_augmented(z::SVector{L,T}, x::SVector{nx}, ::Val{true}) where {L,T,nx}
+    state_part(z, x), SVector{L-nx,T}(ntuple(i -> z[nx+i], Val(L - nx)))
 end
-split_augmented(z, x, Q) = (nx = length(x); (z[1:nx], z[nx+1:end]))
+split_augmented(z, x, _) = (nx = length(x); (z[1:nx], z[nx+1:end]))
+
+# Whether the function f(x, u, p, t, w) is called with static arrays, as Val(true) or Val(false). This is the case unless the noise
+# covariance Q is not static and f does not accept static arrays, e.g., if its arguments are restricted to the type Vector
+function static_parts(f::F, z, x, u, p, t, Q) where F
+    Q isa StaticNoiseCov && return Val(true)
+    xi, wi = split_augmented(z, x, Val(true))
+    Val(hasmethod(f, typeof((xi, u, p, t, wi))))
+end
 
 # The first elements of z, as many as there are elements of x
 @inline state_part(z, ::SVector{nx}) where nx = SVector(ntuple(i -> z[i], Val(nx)))
@@ -536,14 +545,20 @@ Mean and covariance of `[x; w]`, where `x` has covariance `R` and `w` is zero-me
     Qs = SMatrix{size(Q)...}(Q)
     [x; zero(Qs[:, 1])], blockdiag(SMatrix{size(R)...}(R), Qs)
 end
-augmented_moments(x, R, Q, _) = [x; 0*Q[:, 1]], cat(R, Q, dims=(1,2))
+function augmented_moments(x, R, Q, _)
+    nx, nw = length(x), size(Q, 1)
+    Raug = zeros(promote_type(eltype(R), eltype(Q)), nx + nw, nx + nw)
+    Raug[1:nx, 1:nx] .= R
+    Raug[nx+1:end, nx+1:end] .= Q
+    [x; zeros(eltype(Q), nw)], Raug
+end
 
 function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{true,<:Any,true}, dynamics::DF, u, p, t, R1) where DF
     (; x) = ukf
     sigma_point_cache = ukf.predict_sigma_point_cache
     xsd,xsd0 = sigma_point_cache.x1, sigma_point_cache.x0
     for i in eachindex(xsd)
-        xi, wi = split_augmented(xsd0[i], x, R1)
+        xi, wi = split_augmented(xsd0[i], x, Val(R1 isa StaticNoiseCov))
         dynamics(xsd[i], xi, u, p, t, wi)
     end
 end
@@ -556,8 +571,9 @@ function propagate_sigmapoints_p!(ukf::UnscentedKalmanFilter{false,<:Any,true}, 
         X, W = _split_point_matrix(_sigma_point_matrix(xsd0), x)
         return _evaluate_batch!(xsd, dynamics, X, u, p, t, W)
     end
+    static = static_parts(dynamics, xsd0[1], x, u, p, t, R1)
     for i in eachindex(xsd)
-        xi, wi = split_augmented(xsd0[i], x, R1)
+        xi, wi = split_augmented(xsd0[i], x, static)
         xsd[i] = dynamics(xi, u, p, t, wi)
     end
 end
@@ -625,9 +641,11 @@ function weighted_cov(xs, m, W::UKFWeights)
     R
 end
 
+# Largest dimension for which the covariance is computed with static arrays. BLAS is faster for larger dimensions
+const MAX_STATIC_COV = 16
 function weighted_cov(xs::Vector{<:SVector{N}}, m, W::UKFWeights) where N
     @assert length(m) == length(xs[1])
-    if N > 8
+    if N > MAX_STATIC_COV
         return invoke(weighted_cov, Tuple{Any, Any, typeof(W)}, xs, m, W)
     else
         e = (xs[1] .- m)
@@ -687,7 +705,6 @@ function correct!(
     mean::MF = measurement_model.mean,
     cross_cov::CCF = measurement_model.cross_cov,
     innovation::IF = measurement_model.innovation,
-    measurement = measurement_model.measurement,
 ) where {MF, CCF, IF}
     sigma_point_cache = measurement_model.cache
     xsm = sigma_point_cache.x0
@@ -771,7 +788,7 @@ function propagate_sigmapoints_c!(
     ys = sigma_point_cache.x1
     x = kf.x
     for i in eachindex(xsm, ys)
-        xi, vi = split_augmented(xsm[i], x, R2)
+        xi, vi = split_augmented(xsm[i], x, Val(R2 isa StaticNoiseCov))
         measurement_model.measurement(ys[i], xi, u, p, t, vi)
     end
     nothing
@@ -794,8 +811,9 @@ function propagate_sigmapoints_c!(
         X, E = _split_point_matrix(_sigma_point_matrix(xsm), x)
         return _evaluate_batch!(ys, measurement_model.measurement, X, u, p, t, E)
     end
+    static = static_parts(measurement_model.measurement, xsm[1], x, u, p, t, R2)
     for i in eachindex(xsm, ys)
-        xi, vi = split_augmented(xsm[i], x, R2)
+        xi, vi = split_augmented(xsm[i], x, static)
         ys[i] = measurement_model.measurement(xi, u, p, t, vi)
     end
     nothing
