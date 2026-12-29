@@ -311,10 +311,10 @@ function forward_trajectory(imm::IMM, u::AbstractVector, y::AbstractVector, p=pa
 end
 
 # Internal implementation of forward_trajectory(::IMM). If `save_models = Val(true)`, the
-# filtered estimates of each individual model, x^j(k|k) and R^j(k|k) (after the correction
-# but before the interaction), as well as the mixed (interacted) states that each model was
-# propagated from in the prediction step, and the transition matrices, are stored and returned
-# as well. These are required by the IMM smoother.
+# predicted and filtered estimates of each individual model, x^j(k|k-1), R^j(k|k-1), x^j(k|k) and
+# R^j(k|k) (before and after the correction, but before the interaction), as well as the mixed
+# (interacted) states that each model was propagated from in the prediction step, and the
+# transition matrices, are stored and returned as well. These are required by the IMM smoother.
 function _forward_trajectory_imm(imm::IMM, u::AbstractVector, y::AbstractVector, p, t, interact, ::Val{save_models}) where save_models
     reset!(imm)
     T    = length(y)
@@ -326,6 +326,8 @@ function _forward_trajectory_imm(imm::IMM, u::AbstractVector, y::AbstractVector,
     e    = similar(y, innovation_type(eltype(y), eltype(particletype(imm))))
     ll   = zero(eltype(particletype(imm)))
     if save_models
+        xp = [Vector{typeof(m.x)}(undef, T) for m in imm.models] # Predicted x^j(k|k-1)
+        Rp = [Vector{typeof(m.R)}(undef, T) for m in imm.models] # Predicted R^j(k|k-1)
         xf = [Vector{typeof(m.x)}(undef, T) for m in imm.models] # Filtered x^j(k|k)
         Rf = [Vector{typeof(m.R)}(undef, T) for m in imm.models] # Filtered R^j(k|k)
         xm = [Vector{typeof(m.x)}(undef, T) for m in imm.models] # Mixed states used in predict!
@@ -335,6 +337,12 @@ function _forward_trajectory_imm(imm::IMM, u::AbstractVector, y::AbstractVector,
         ti = t[k]
         x[k]  = state(imm)      |> copy
         R[k]  = covariance(imm) |> copy
+        if save_models
+            for (j, model) in enumerate(imm.models)
+                xp[j][k] = copy(model.x)
+                Rp[j][k] = copy(model.R)
+            end
+        end
         lli, _ = correct!(imm, u[k], y[k], p, ti)
         ll += lli
         μ[:, k] .= imm.μ
@@ -366,6 +374,6 @@ function _forward_trajectory_imm(imm::IMM, u::AbstractVector, y::AbstractVector,
         end
     end
     sol = KalmanFilteringSolution(imm,u,y,x,xt,R,Rt,ll,e,nothing,nothing,μ,t)
-    models_sol = save_models ? (; xf, Rf, xm, Ps) : nothing
+    models_sol = save_models ? (; xp, Rp, xf, Rf, xm, Ps) : nothing
     sol, models_sol
 end
