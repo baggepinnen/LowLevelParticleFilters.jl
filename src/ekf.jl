@@ -171,8 +171,8 @@ function correct!(kf::AbstractKalmanFilter, measurement_model::EKFMeasurementMod
     else
         e = y .- measurement(x, u, p, t)
     end
-    # Pxy is the cross-covariance between the state and the output. It is computed only once, and the posterior covariance is
-    # computed without products of matrices that are both of size nx × nx
+    # Pxy is the cross-covariance between the state and the output. The posterior covariance R - K*Pxy' is computed at a cost of
+    # O(nx²ny), whereas (I - K*C)*R has a cost of O(nx²ny + nx³)
     Pxy = R*C'
     S   = C*Pxy
     if R12 !== nothing
