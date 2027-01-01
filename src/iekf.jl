@@ -89,29 +89,25 @@ function correct!(kf::AbstractKalmanFilter,  measurement_model::IEKFMeasurementM
                 @bangbang e .= y .- measurement(xi, u, p, t)
             end
         end
+        # Pxy is the cross-covariance between the state and the output, see also correct! for LinearMeasurementModel
+        Pxy = R*C'
+        S = C*Pxy
         if R12 !== nothing
             # Simon's "Optimal State Estimation" Section 7.1 (Eq. 7.14)
             CR12 = C*R12
-            S = symmetrize(C*R*C' + CR12 + CR12') + R2
-            Sᵪ  = cholesky(Symmetric(S); check=false)
-            issuccess(Sᵪ) || throw_factorization_failure(Sᵪ, "innovation covariance", kf.t, "S", S)
-            K = (R*C' + R12)/Sᵪ
-        else
-            S = symmetrize(C*R*C') + R2
-            Sᵪ  = cholesky(Symmetric(S); check=false)
-            issuccess(Sᵪ) || throw_factorization_failure(Sᵪ, "innovation covariance", kf.t, "S", S)
-            K = (R*C')/Sᵪ
+            S = S + CR12 + CR12'
+            Pxy = Pxy + R12
         end
+        S = symmetrize(S) + R2
+        Sᵪ  = cholesky(Symmetric(S); check=false)
+        issuccess(Sᵪ) || throw_factorization_failure(Sᵪ, "innovation covariance", kf.t, "S", S)
+        K = Pxy/Sᵪ
         dx = x-xi
         xi += vec(convert(eltype(xi), step)*(dx + K*(e-C*dx)))
         # @show i, sum(abs, xi-prev)
         if sum(abs, xi-prev) < epsilon || i >= maxiters
             kf.x = xi
-            if R12 !== nothing
-                kf.R = symmetrize((I - K*C)*R - K*R12')
-            else
-                kf.R = symmetrize((I - K*C)*R) # WARNING against I .- A
-            end
+            kf.R = symmetrize(R - K*Pxy')
             ll = extended_logpdf(SimpleMvNormal(PDMat(S, Sᵪ)), pred_err)[]# - 1/2*logdet(S) # logdet is included in logpdf
             e = pred_err
             return (; ll, e, S, Sᵪ, K)

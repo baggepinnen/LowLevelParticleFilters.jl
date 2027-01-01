@@ -171,24 +171,23 @@ function correct!(kf::AbstractKalmanFilter, measurement_model::EKFMeasurementMod
     else
         e = y .- measurement(x, u, p, t)
     end
+    # Pxy is the cross-covariance between the state and the output. The posterior covariance R - K*Pxy' is computed at a cost of
+    # O(nx²ny), whereas (I - K*C)*R has a cost of O(nx²ny + nx³)
+    Pxy = R*C'
+    S   = C*Pxy
     if R12 !== nothing
         # Simon's "Optimal State Estimation" Section 7.1 (Eq. 7.14)
         # For correlated noise where E[w_k v_j^T] = M_k δ_{k-j+1}
         CR12 = C*R12
-        S   = symmetrize(C*R*C' + CR12 + CR12') + R2
-        Sᵪ  = cholesky(Symmetric(S); check=false)
-        issuccess(Sᵪ) || throw_factorization_failure(Sᵪ, "innovation covariance", t, "S", S)
-        K   = (R*C' + R12)/Sᵪ
-        kf.x += vec(K*e)
-        kf.R  = symmetrize((I - K*C)*R - K*R12')
-    else
-        S   = symmetrize(C*R*C') + R2
-        Sᵪ  = cholesky(Symmetric(S); check=false)
-        issuccess(Sᵪ) || throw_factorization_failure(Sᵪ, "innovation covariance", t, "S", S)
-        K   = (R*C')/Sᵪ
-        kf.x += vec(K*e)
-        kf.R  = symmetrize((I - K*C)*R) # WARNING against I .- A
+        S   = S + CR12 + CR12'
+        Pxy = Pxy + R12
     end
+    S   = symmetrize(S) + R2
+    Sᵪ  = cholesky(Symmetric(S); check=false)
+    issuccess(Sᵪ) || throw_factorization_failure(Sᵪ, "innovation covariance", t, "S", S)
+    K   = Pxy/Sᵪ
+    kf.x += vec(K*e)
+    kf.R  = symmetrize(R - K*Pxy')
     ll = extended_logpdf(SimpleMvNormal(PDMat(S, Sᵪ)), e)[]# - 1/2*logdet(S) # logdet is included in logpdf
     (; ll, e, S, Sᵪ, K)
 end
