@@ -45,4 +45,46 @@ end
     @test kf.x ≈ 0.5d0.μ + SA[0.0, u[1]]
 end
 
+@testset "UnscentedKalmanFilter with augmented dynamics, noise covariance of type $(typeof(Rw))" for Rw in (SA[0.1;;], [0.1;;], Diagonal([0.1]))
+    n = 10
+    f(x, u, p, t, w) = 0.9x + 0.1sin.(x) .+ u[1] .+ w[1]
+    make_filter(Rw, convert) = UnscentedKalmanFilter{false,false,true,false}(f, measurement, Rw, convert(R2), SimpleMvNormal(convert(ones(SVector{n})), convert(SMatrix{n,n}(0.1I))); nu = 1, ny = 2)
+    kf_ref = make_filter(SA[0.1;;], identity)
+    @test predict_allocations(kf_ref) == 0
+    kf = make_filter(Rw, Array)
+    @test predict_allocations(kf) < 10_000
+    @test kf.x ≈ kf_ref.x
+    @test kf.R ≈ kf_ref.R
+end
+
+@testset "UnscentedKalmanFilter without noise inputs" begin
+    f(x, u, p, t, w) = 0.9x .+ u[1] .+ sum(w)
+    kf = UnscentedKalmanFilter{false,false,true,false}(f, measurement, zeros(0, 0), R2, d0; nu = 1, ny = 2)
+    predict!(kf, u)
+    @test kf.x ≈ 0.9d0.μ .+ u[1]
+    @test kf.R ≈ 0.81R1
+end
+
+@testset "Keyword arguments of the UnscentedKalmanFilter" begin
+    f(x, u, p, t, w) = 0.9x .+ u[1] .+ w
+    ukf(args...; kwargs...) = UnscentedKalmanFilter{false,false,true,false}(f, args..., d0; nu = 1, ny = 2, kwargs...)
+    mm = LinearMeasurementModel(SA[1.0 0; 0 1], 0, R2)
+    @test_throws MethodError ukf(measurement, R1, R2; unknown = 1)
+    @test_throws MethodError ukf(mm, R1; unknown = 1)
+    @test_throws ArgumentError ukf(mm, R1; nx = 3)
+    kf = ukf(measurement, (x, u, p, t) -> R1, R2; nw = 2, nx = 2, R1x = 0.1R1, innovation = (y, yh) -> 2(y - yh))
+    @test kf.nw == 2
+    @test kf.R1x == 0.1R1
+    @test kf.innovation(2, 1) == 2
+end
+
+# The compilation time is large if a generated dynamics function is compiled also for a form that the filter does not use
+const noise_inputs = Int[]
+@generated recording_dynamics(x, u, p, t, w...) = (push!(noise_inputs, length(w)); :(0.9x + sin.(x) + w[1]))
+@testset "estimate_nonlinear_directions compiles only the augmented dynamics" begin
+    kf = UnscentedKalmanFilter{false,false,true,false}(recording_dynamics, measurement, R1, R2, d0; nu = 1, ny = 2)
+    estimate_nonlinear_directions(forward_trajectory(kf, fill(u, 3), fill(y, 3)); N = 2)
+    @test unique(noise_inputs) == [1]
+end
+
 end
